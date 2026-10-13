@@ -1,3 +1,5 @@
+import re
+import shlex
 from contextlib import chdir
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -8,6 +10,7 @@ from payu.git_utils import git_clone
 from payu.models import index as model_index
 from .perturbation_experiment import PerturbationExperiment, _WorktreeTargets
 from .base_experiment import BaseExperiment
+from .source_experiment import apply_source_experiment
 
 # directly use Payu api
 # https://github.com/payu-org/payu/blob/master/payu/subcommands/list_cmd.py
@@ -32,6 +35,7 @@ class ExperimentGenerator(BaseExperiment):
         Args:
             indata (dict): Dictionary containing input settings from the YAML input.
         """
+        apply_source_experiment(indata)
         super().__init__(indata)
 
     def run(self) -> None:
@@ -69,27 +73,42 @@ class ExperimentGenerator(BaseExperiment):
         """
         if self.directory.exists():
             print(f"-- Test dir: {self.directory} already exists, hence not cloning {self.repository_url}")
-        elif self.use_worktrees:
-            self._clone_worktree_control()
-        else:
-            clone(
-                repository=self.repository_url,
-                directory=self.directory,
-                branch=self.existing_branch,
-                keep_uuid=self.keep_uuid,
-                model_type=self.model_type,
-                config_path=self.config_path,
-                lab_path=self.lab_path,
-                new_branch_name=self.control_branch_name,
-                restart_path=self.restart_path,
-                parent_experiment=self.parent_experiment,
-                start_point=self.start_point,
-            )
+            return
+
+        try:
+            if self.use_worktrees:
+                self._clone_worktree_control()
+            else:
+                clone(
+                    repository=self.repository_url,
+                    directory=self.directory,
+                    branch=self.existing_branch,
+                    keep_uuid=self.keep_uuid,
+                    model_type=self.model_type,
+                    config_path=self.config_path,
+                    lab_path=self.lab_path,
+                    new_branch_name=self.control_branch_name,
+                    restart_path=self.restart_path,
+                    parent_experiment=self.parent_experiment,
+                    start_point=self.start_point,
+                )
+        except Exception as error:
+            # Git refuses to read a repository owned by someone else
+            # https://github.com/ACCESS-NRI/access-experiment-generator/issues/103
+            match = re.search(r"detected dubious ownership in repository at ['\"](.+?)['\"]", str(error))
+            if match is None:
+                raise
+            unsafe_repository = match.group(1)
+            raise RuntimeError(
+                f"Git refuses to read {unsafe_repository} because it belongs to another user. "
+                "If you trust that repository, add an exception for the exact path Git reported:\n"
+                f"    git config --global --add safe.directory {shlex.quote(unsafe_repository)}"
+            ) from error
 
     def _clone_worktree_control(self) -> None:
         """Validate the selected revision before Payu can write to a configured control directory."""
         payu.branch.validate_repo_url(self.repository_url)
-        restart = payu.branch.check_restart(Path(self.restart_path)) if self.restart_path else None
+        restart = payu.branch.check_restart(self.restart_path) if self.restart_path else None
         self.directory.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=self.directory.parent) as staging:
             source = Path(staging) / self.directory.name

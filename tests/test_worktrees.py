@@ -1098,3 +1098,57 @@ def test_control_preflight_leaves_invalid_branches_to_plan_validation(test_path,
     assert [call["branch_name"] for call in checkout_calls] == [CONTROL_BRANCH]
     assert branch_heads(test_path) == heads
     assert not (test_path / "group").exists()
+
+
+@pytest.mark.parametrize("worktrees", [False, True])
+def test_archived_run_pins_control_and_restart_after_source_advances(test_path, real_payu, monkeypatch, worktrees):
+    import json
+
+    import payu.branch
+    import experiment_generator.experiment_generator as generator
+
+    monkeypatch.setattr(generator, "clone", payu.branch.clone)
+    source = test_path / REPO_DIR
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(source / ".git" / "config"))
+    repo = git.Repo(source)
+    selected = repo.head.commit.hexsha
+    parent = YAMLParser().load(source / "metadata.yaml")["experiment_uuid"]
+    (source / "later").write_text("created after the archived run")
+    repo.index.add(["later"])
+    repo.index.commit("Advance the source branch")
+
+    archive = test_path / "production"
+    jobs = archive / "payu_jobs" / "0" / "run"
+    jobs.mkdir(parents=True)
+    job = {
+        "payu_current_run": 0,
+        "payu_run_status": 0,
+        "payu_control_path": str(source),
+        "payu_run_id": selected,
+        "experiment_metadata": {"experiment_uuid": parent},
+    }
+    (jobs / "100.json").write_text(json.dumps(job))
+    restart = archive / "restart000"
+    restart.mkdir()
+    (restart / "state").write_text("test restart")
+    target = test_path / "derived"
+    real_payu.update(
+        test_path=str(target),
+        source_experiment_path=str(archive),
+        source_run=0,
+        source_restart=True,
+        control_branch_name="derived_control",
+        use_worktrees=worktrees,
+        new_uuid=False,
+    )
+    ExperimentGenerator(real_payu).run()
+    result = git.Repo(target / REPO_DIR)
+    for branch in ["derived_control", "first", "second"]:
+        assert result.is_ancestor(result.commit(selected), result.commit(branch))
+        assert "later" not in result.commit(branch).tree
+        config = YAMLParser().parse(result.git.show(f"{branch}:config.yaml"))
+        assert config["restart"] == str(restart)
+        metadata = YAMLParser().parse(result.git.show(f"{branch}:metadata.yaml"))
+        assert metadata["parent_experiment"] == parent
+    assert repo.head.commit.hexsha != selected
+    assert not repo.is_dirty()

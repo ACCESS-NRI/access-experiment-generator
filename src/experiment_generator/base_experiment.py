@@ -26,7 +26,9 @@ class BaseExperiment:
         self.new_uuid = indata.get("new_uuid", False)
 
         # Restart and configuration paths
-        self.restart_path = indata.get("restart_path", None)
+        # Payu checks restart paths with Path.exists() on both clone and checkout.
+        restart = indata.get("restart_path")
+        self.restart_path = Path(restart).expanduser().resolve() if restart else None
         self.parent_experiment = indata.get("parent_experiment", None)
         self.config_path = indata.get("config_path", None)
         self.lab_path = indata.get("lab_path", None)
