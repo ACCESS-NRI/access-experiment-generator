@@ -13,6 +13,7 @@ says which part of it to merge which changes into:
  - Fortran namelists: each group is merged on its own, so that a group left empty stays in the file for
    the model to read; CICE's `turning_angle` is converted to `cosw`/`sinw`; and a string written in
    Fortran syntax is converted to the values it stands for.
+ - `MOM_input`: a parameter given at the top level that the file only has in a block is refused.
  - `atmosphere/forcing.json`: each field is looked up in `inputs`, and its perturbations validated.
 
 Two files are not a merge of the parameters at all, so they apply the parameters themselves:
@@ -20,6 +21,9 @@ Two files are not a merge of the parameters at all, so they apply the parameters
    a whole new run sequence.
  - `field_table`: the parameters are laid out by field, model and field type, with the methods of each
    entry as a list, and are merged on that layout before only the lines that changed are written.
+
+A value of ~ (None) is only written to YAML files, as a null value. Every other file refuses it: each
+format has its own idea of a key with no value, and REMOVE and PRESERVE say what is meant instead.
 """
 
 import math
@@ -50,6 +54,25 @@ MergeTarget = tuple[dict, dict, str]
 
 def _merge_at_root(config: dict, params: dict, target_file: str, directory: Path) -> list[MergeTarget]:
     return [(config, params, target_file)]
+
+
+def _refuse_none(params: dict, path: str) -> None:
+    """
+    Refuse ~ (None) in the changes to a file that is not a YAML file.
+    """
+    for key, value in params.items():
+        key_path = f"{path}.{key}"
+        if value is None or (isinstance(value, list) and None in value):
+            raise ValueError(
+                f"\n -- {key_path}: ~ (no value) can only be written to a YAML file: use REMOVE to remove it "
+                "(the model then uses its default) or PRESERVE to keep its value"
+            )
+        if isinstance(value, dict):
+            _refuse_none(value, key_path)
+        elif isinstance(value, list):
+            for i, item in enumerate(value):
+                if isinstance(item, dict):
+                    _refuse_none(item, f"{key_path}[{i}]")
 
 
 # --- config.yaml ---
@@ -137,7 +160,7 @@ def _turning_angle_changes(config: dict, turning_angle) -> dict:
     if _is_removed_str(turning_angle):
         return {"cosw": REMOVED, "sinw": REMOVED}
 
-    if _is_preserved_str(turning_angle) or turning_angle is None:
+    if _is_preserved_str(turning_angle):
         dyn = config.get("dynamics_nml", {})
         if "cosw" not in dyn and "sinw" not in dyn:
             raise ValueError("Cannot preserve turning_angle: no existing cosw and sinw found in `dynamics_nml`")
@@ -168,6 +191,8 @@ def _prepare_namelist(config: dict, params: dict, target_file: str, directory: P
 
         # `turning_angle` is never written itself: in CICE namelists, it sets cosw and sinw instead
         if group_name == "dynamics_nml" and "turning_angle" in changes:
+            # checked here, as it is not among the changes returned
+            _refuse_none({"turning_angle": changes["turning_angle"]}, f"{target_file}.{group_name}")
             turning_angle = changes.pop("turning_angle")
             if target_file.endswith(CICE_NAMELISTS):
                 # an explicit cosw or sinw takes precedence
@@ -178,6 +203,39 @@ def _prepare_namelist(config: dict, params: dict, target_file: str, directory: P
         targets.append((config[group_name], changes, f"{target_file}.{group_name}"))
 
     return targets
+
+
+# --- MOM_input ---
+
+
+def _blocks_holding(config: dict, key: str) -> list[str]:
+    """
+    The names of the parameter blocks (e.g. `MLE` for `MLE%` ... `%MLE`) that hold `key`.
+    """
+    return [name for name, block in config.items() if isinstance(block, dict) and key in block]
+
+
+def _prepare_mom_input(config: dict, params: dict, target_file: str, directory: Path) -> list[MergeTarget]:
+    """
+    Refuse a parameter given at the top level that the file only has in a block.
+
+    A parameter at the top level of the YAML input is a top-level parameter, and the parameters of a
+    block are nested under its name, e.g. `MLE: {USE_BODNER23: false}`. The old parser did not read
+    the blocks, so YAML inputs written for it give them at the top level, where they would be added
+    as new parameters that MOM6 ignores, as they are outside their block.
+    """
+    for key, value in params.items():
+        if isinstance(value, dict) or key in config:
+            continue
+        blocks = _blocks_holding(config, key)
+        if blocks:
+            raise ValueError(
+                f"\n -- {target_file}: '{key}' is in the {', '.join(f'{b}%' for b in blocks)} "
+                f"block{'s' if len(blocks) > 1 else ''}, not at the top level: nest it under its block, "
+                f"e.g. `{blocks[0]}: {{{key}: ...}}`"
+            )
+
+    return _merge_at_root(config, params, target_file, directory)
 
 
 # --- atmosphere/forcing.json (ACCESS-OM2) ---
@@ -220,10 +278,10 @@ def _preprocess_perturbations(fieldname: str, updates: dict) -> None:
     """
     perts = updates.get("perturbations")
 
-    # treat falsy as "no change"
-    if perts in (None, {}, []):
+    # treat empty as "no change"
+    if perts in ({}, []):
         warnings.warn(
-            f"-- forcing.json '{fieldname}': empty/None 'perturbations' provided; skipping.",
+            f"-- forcing.json '{fieldname}': empty 'perturbations' provided; skipping.",
             UserWarning,
         )
         updates.pop("perturbations", None)
@@ -288,6 +346,9 @@ def _prepare_forcing(config: dict, params: dict, target_file: str, directory: Pa
         updates = dict(field_updates)
         if "perturbations" in updates:
             perts = updates["perturbations"]
+            if perts is None:
+                # checked here, as an empty set of perturbations is dropped below
+                _refuse_none({"perturbations": perts}, f"{target_file}.{fieldname}")
             if _is_preserved_str(perts) or (
                 isinstance(perts, list) and len(perts) == 1 and _is_preserved_str(perts[0])
             ):
@@ -313,18 +374,32 @@ def _prepare_forcing(config: dict, params: dict, target_file: str, directory: Pa
 # --- nuopc.runseq ---
 
 _TIME_LOOP = re.compile(r"@\d+(\.\d*)?")
+_RUNSEQ_PARAMS = ("cpl_dt", "runseq_block")
 
 
 def _apply_runseq(config: dict, params: dict, target_file: str, directory: Path, state: dict | None) -> None:
     """
     Replace the whole run sequence by `runseq_block`, or else the first time loop by `@<cpl_dt>`.
+
+    Nothing changes when neither is given, e.g. for a branch whose `cpl_dt` is PRESERVE.
     """
+    unknown = [key for key in params if key not in _RUNSEQ_PARAMS]
+    if unknown:
+        raise ValueError(f"\n -- {target_file}: unknown parameters {unknown}, only {list(_RUNSEQ_PARAMS)} can be set")
+
     if params.get("runseq_block"):
         lines = [line.strip() for line in params["runseq_block"].splitlines() if line.strip()]
         if len(lines) < 2:
             raise ValueError("runseq_block must have at least two lines")
         config["runSeq"] = lines
         return
+
+    cpl_dt = params.get("cpl_dt", PRESERVED)
+    if _is_preserved_str(cpl_dt):
+        return
+    # the new line has to be a time loop itself, so REMOVE or a negative value are refused
+    if not _TIME_LOOP.fullmatch(f"@{cpl_dt}"):
+        raise ValueError(f"\n -- {target_file}: cpl_dt must be a number of seconds, not {cpl_dt!r}")
 
     run_sequence = config["runSeq"]
     index = next(
@@ -333,7 +408,7 @@ def _apply_runseq(config: dict, params: dict, target_file: str, directory: Path,
     )
     if index is None:
         raise ValueError("Could not find a line beginning with '@<number>'in nuopc.runseq file")
-    run_sequence[index] = f"@{params['cpl_dt']}"
+    run_sequence[index] = f"@{cpl_dt}"
 
 
 # --- field_table ---
@@ -505,6 +580,8 @@ class _Format:
     prepare: Callable[[dict, dict, str, Path], list[MergeTarget]] = _merge_at_root
     # takes the place of `prepare` and the generic merge, for a file whose parameters are not a merge
     apply: Callable[[dict, dict, str, Path, dict | None], None] | None = None
+    # whether ~ (None) can be written, as a null value
+    accepts_none: bool = False
 
 
 def _is_namelist(filename: str) -> bool:
@@ -513,9 +590,9 @@ def _is_namelist(filename: str) -> bool:
 
 _FORMATS = (
     _Format(_is_namelist, FortranNMLParser, _prepare_namelist),
-    _Format(lambda filename: filename.endswith(".yaml"), YAMLParser, _prepare_yaml),
+    _Format(lambda filename: filename.endswith(".yaml"), YAMLParser, _prepare_yaml, accepts_none=True),
     _Format(lambda filename: filename == "nuopc.runconfig", NUOPCParser),
-    _Format(lambda filename: filename == "MOM_input", MOM6InputParser),
+    _Format(lambda filename: filename == "MOM_input", MOM6InputParser, _prepare_mom_input),
     _Format(lambda filename: filename == "atmosphere/forcing.json", JSONParser, _prepare_forcing),
     _Format(lambda filename: filename == "nuopc.runseq", NUOPCRunSeqParser, apply=_apply_runseq),
     _Format(lambda filename: filename.endswith("field_table"), FieldTableParser, apply=_apply_field_table),
@@ -563,9 +640,14 @@ class ConfigFileUpdater:
         config = fmt.parser().parse(path.read_text(encoding="utf-8"))
 
         if fmt.apply is not None:
+            if not fmt.accepts_none:
+                _refuse_none(param_dict, filename)
             fmt.apply(config, param_dict, filename, self.directory, state)
         else:
             for base, changes, change_path in fmt.prepare(config, param_dict, filename, self.directory):
+                # the changes as they will be written, e.g. without the perturbations marked REMOVE
+                if not fmt.accepts_none:
+                    _refuse_none(changes, change_path)
                 update_config_entries(base, changes, pop_key=True, path=change_path, state=state)
 
         # write to a temporary file first, so that a failure cannot leave the file half written
