@@ -73,6 +73,19 @@ def test_update_params_unsupported_file_raises(repo_dir):
         ConfigFileUpdater(repo_dir).update_params({}, "other.json")
 
 
+def test_update_params_file_the_parser_cannot_read_is_named(repo_dir):
+    """
+    The parser's own message says where in the file it stopped, but not which file it was reading.
+    """
+    path = _write(repo_dir, "ice/cice_in.nml", "&grp\n  a = 1\n")  # a group that is never closed
+
+    with pytest.raises(ValueError, match=r"ice/cice_in.nml: FortranNMLParser cannot read this file") as err:
+        ConfigFileUpdater(repo_dir).update_params({"grp": {"a": 2}}, "ice/cice_in.nml")
+
+    assert str(err.value.__cause__) in str(err.value)
+    assert path.read_text() == "&grp\n  a = 1\n"
+
+
 # --- one generic merge for every format: update, add, REMOVE, PRESERVE ---
 
 
@@ -444,6 +457,8 @@ def test_namelist_shorter_list_with_markers_keeps_the_tail(repo_dir):
         ('"it""s"', 'it"s'),
         ("'it''s, mine'", "it's, mine"),
         ("'a', 'b'", ["a", "b"]),
+        ("'a,b', 'c'", ["a,b", "c"]),
+        ("'it''s, mine', \"x\"", ["it's, mine", "x"]),
         ("1, 2.5, 3d-2, .TRUE., .f.", [1, 2.5, 0.03, True, False]),
         (" 42 ", 42),
         (".false.", False),
@@ -457,6 +472,38 @@ def test_namelist_shorter_list_with_markers_keeps_the_tail(repo_dir):
 )
 def test_from_fortran_text(value, expected):
     assert _from_fortran_text(value) == expected
+
+
+@pytest.mark.parametrize(
+    "value, current, expected",
+    [
+        # a string variable keeps the text, with or without quotes
+        ("001", "square-ice", "001"),
+        (".true.", "square-ice", ".true."),
+        ("a, b", "square-ice", "a, b"),
+        ("'slenderX1'", "square-ice", "slenderX1"),
+        # a list of strings takes unquoted items as strings
+        ("m, d, x", ["d", "m", "x"], ["m", "d", "x"]),
+        ("'m,x', 1", ["d", "m"], ["m,x", "1"]),
+        # a number, or a variable not in the file yet, is converted as before
+        ("001", -1, 1),
+        ("001", None, 1),
+        ("30, 20", [48, 40], [30, 20]),
+    ],
+)
+def test_from_fortran_text_follows_the_type_in_the_file(value, current, expected):
+    assert _from_fortran_text(value, current) == expected
+
+
+def test_namelist_text_for_string_variables(repo_dir):
+    """
+    The type of each variable in the file tells a string from a number, and a quoted comma stays in its string.
+    """
+    _write(repo_dir, "ice_in", "&grp\n  shape = 'square-ice'\n  freq = 'd', 'm', 'x'\n  n = -1\n/\n")
+
+    ConfigFileUpdater(repo_dir).update_params({"grp": {"shape": "001", "freq": "'m,x', d, x", "n": "5"}}, "ice_in")
+
+    assert (repo_dir / "ice_in").read_text() == "&grp\n  shape = '001'\n  freq = 'm,x', 'd', 'x'\n  n = 5\n/\n"
 
 
 def test_turning_angle_compute_and_deletes_key(repo_dir):
@@ -640,6 +687,19 @@ def test_forcing_single_perturbation_is_written_as_list(repo_dir, forcing_path):
     assert _forcing_field(forcing_path, "tas")["perturbations"] == [_pert()]
 
 
+def test_forcing_value_given_for_every_branch_is_written_as_the_value(repo_dir, forcing_path):
+    """
+    A field given once for every branch reaches the updater as a one-element list, e.g. `dimension: [spatial]`,
+    while the two dimensions and the two files of a separable perturbation stay lists.
+    """
+    broadcast = {k: [v] for k, v in _pert(dimension="spatial").items()}
+    separable = _pert(type="separable", dimension=["temporal", "spatial"], value=["t.nc", "s.nc"])
+
+    ConfigFileUpdater(repo_dir).update_params({"tas": {"perturbations": [broadcast, separable]}}, FORCING_FILE)
+
+    assert _forcing_field(forcing_path, "tas")["perturbations"] == [_pert(dimension="spatial"), separable]
+
+
 def test_forcing_update_fields(repo_dir, forcing_path):
     params = {
         "tas": {
@@ -722,7 +782,6 @@ def test_forcing_invalid_perturbations_type_raises(repo_dir, forcing_path, inval
         pytest.param(_pert(type="nonsense"), id="wrong-type"),
         pytest.param(_pert(dimension=123), id="int-dimension"),
         pytest.param(_pert(dimension="space"), id="wrong-dimension"),
-        pytest.param(_pert(dimension=["temporal"]), id="short-dimension"),
         pytest.param(_pert(dimension=["temporal", "spatial", "x"]), id="long-dimension"),
         pytest.param(_pert(calendar=""), id="empty-calendar"),
         pytest.param(_pert(calendar=None), id="no-calendar"),
@@ -1115,6 +1174,28 @@ def test_a_value_of_another_type_is_written_anew(repo_dir):
 
     assert FieldTableParser().parse(updated)["prog_tracers"]["ocean_mod"]["temp"]["restart_file"] == 5
     assert "ocean_temp_salt.res.nc" not in updated
+
+
+def test_values_from_the_yaml_input_are_written(repo_dir):
+    """
+    The YAML input is loaded round-trip, so a float in it, as a method's value or as one of its parameters, is
+    ruamel.yaml's ScalarFloat rather than a float.
+    """
+    params = YAMLParser().parse(
+        "temp:\n"
+        "  ocean_mod:\n"
+        "    prog_tracers:\n"
+        "      methods: [PRESERVE, PRESERVE, {key: min_tracer_limit, value: 0.5}]\n"
+        "sphum:\n"
+        "  atmos_mod:\n"
+        "    TRACER:\n"
+        "      methods: [PRESERVE, {key: profile_type, value: fixed, params: {surface_value: 1e-6}}]\n"
+    )
+
+    updated = _update_field_table(repo_dir, params)
+
+    assert FieldTableParser().parse(updated)["prog_tracers"]["ocean_mod"]["temp"]["min_tracer_limit"] == 0.5
+    assert '"profile_type", "fixed", "surface_value=1e-06" /' in updated
 
 
 @pytest.mark.parametrize(
