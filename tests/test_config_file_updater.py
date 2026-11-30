@@ -1,6 +1,7 @@
 import json
 import math
 from pathlib import Path
+from stat import S_IMODE
 from textwrap import dedent
 
 import pytest
@@ -300,6 +301,45 @@ def test_nuopc_set_and_remove(repo_dir):
 
 
 # --- config.yaml ---
+
+
+@pytest.mark.parametrize("line_ending", ["\n", "\r\n"])
+def test_payu_yaml_update_keeps_mixed_layout_and_mode(repo_dir, line_ending):
+    path = repo_dir / "config.yaml"
+    original = line_ending.join(
+        [
+            "jobname: test_repo",
+            "sync:",
+            "    enabled: False  # leave intact",
+            "    destination: null",
+            "manifest:",
+            "  reproduce:",
+            "    exe: True",
+            "base_date: [ 1900, 1, 1 ]",
+            "queue: normal",
+        ]
+    ).encode()
+    path.write_bytes(original)
+    path.chmod(0o740)
+    sibling = _write(repo_dir, "config.yaml.tmp", "existing file\n")
+
+    ConfigFileUpdater(repo_dir).update_params({"queue": "express"}, "config.yaml")
+
+    assert path.read_bytes() == original.replace(b"queue: normal", b"queue: express")
+    assert S_IMODE(path.stat().st_mode) == 0o740
+    assert sibling.read_text() == "existing file\n"
+
+
+def test_yaml_no_op_keeps_the_original_file(repo_dir):
+    path = repo_dir / "config.yaml"
+    original = b"jobname: test_repo\r\nflag: True\r\n"
+    path.write_bytes(original)
+    before = path.stat()
+
+    ConfigFileUpdater(repo_dir).update_params({"flag": "PRESERVE"}, "config.yaml")
+
+    assert path.read_bytes() == original
+    assert path.stat().st_ino == before.st_ino
 
 
 def test_yaml_jobname_warning(repo_dir):

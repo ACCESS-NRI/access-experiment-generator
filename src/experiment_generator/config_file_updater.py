@@ -7,6 +7,9 @@ the edits. That covers the parsers from access-config-utils (YAML, JSON, MOM6 in
 run sequence, Fortran namelists and FMS field tables), so one updater serves them all: parse the file,
 merge the parameters from the YAML input with `update_config_entries`, and write the file back.
 
+YAML edits preserve the original text where the parser can apply them in place. If a local
+edit cannot be applied without changing the data, the parser serializes the full YAML document.
+
 A few files need more than that generic merge. Most have a hook that runs on the parsed file first and
 says which part of it to merge which changes into:
  - `config.yaml`: `jobname` is forced to be the name of the experiment directory.
@@ -33,6 +36,8 @@ import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from stat import S_IMODE
+from tempfile import NamedTemporaryFile
 
 from access.config import (
     FieldTableParser,
@@ -688,7 +693,8 @@ class ConfigFileUpdater:
             raise ValueError(f"No parser available for {filename}")
 
         path = self.directory / filename
-        text = path.read_text(encoding="utf-8")
+        original = path.read_bytes()
+        text = original.decode("utf-8")
         try:
             config = fmt.parser().parse(text)
         except Exception as err:
@@ -708,7 +714,18 @@ class ConfigFileUpdater:
                     _refuse_none(changes, change_path)
                 update_config_entries(base, changes, pop_key=True, path=change_path, state=state)
 
-        # write to a temporary file first, so that a failure cannot leave the file half written
-        tmp_path = path.with_name(path.name + ".tmp")
-        tmp_path.write_text(str(config), encoding="utf-8")
-        tmp_path.replace(path)
+        updated = str(config).encode("utf-8")
+        if updated == original:
+            return
+
+        # Write beside the destination so replacement stays atomic.
+        mode = S_IMODE(path.stat().st_mode)
+        tmp_file = NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False)
+        tmp_path = Path(tmp_file.name)
+        try:
+            with tmp_file:
+                tmp_file.write(updated)
+            tmp_path.chmod(mode)
+            tmp_path.replace(path)
+        finally:
+            tmp_path.unlink(missing_ok=True)
