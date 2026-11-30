@@ -1088,6 +1088,18 @@ def test_runseq_block_of_one_line_is_refused(repo_dir):
 # --- field_table ---
 
 
+def test_field_table_keeps_unrelated_scalar_list_methods(repo_dir):
+    original = '"prog_tracers","ocean_mod","temp"\n  thresholds = 1, 2\n  restart_file = old.nc\n/\n'
+    path = _write(repo_dir, "field_table", original)
+    update = {
+        "temp": {"ocean_mod": {"prog_tracers": {"methods": [PRESERVED, {"key": "restart_file", "value": "new.nc"}]}}}
+    }
+
+    ConfigFileUpdater(repo_dir).update_params(update, "field_table")
+
+    assert path.read_text() == original.replace("old.nc", "new.nc")
+
+
 FIELD_TABLE = """# header comment
 "prog_tracers","ocean_mod","temp"
 horizontal-advection-scheme = mdppm

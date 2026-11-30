@@ -515,12 +515,12 @@ def _methods_view(entry: dict) -> dict:
     """
     methods = []
     for key, value in entry.items():
-        if isinstance(value, list):
+        if isinstance(value, list) and all(isinstance(record, dict) for record in value):
             for record in value:
                 params = {k: v for k, v in record.items() if k != "value"}
                 methods.append({"key": key, "value": record["value"], "params": params})
         else:
-            methods.append({"key": key, "value": value})
+            methods.append({"key": key, "value": _plain(value)})
     return {"methods": methods}
 
 
