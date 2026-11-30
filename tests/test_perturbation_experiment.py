@@ -3,6 +3,7 @@ from pathlib import Path
 from conftest import DummyBranch, DummyIndex
 import experiment_generator.perturbation_experiment as pert_exp
 from experiment_generator.perturbation_experiment import ExperimentDefinition as ed
+from experiment_generator.config_file_updater import ConfigFileUpdater
 from experiment_generator.experiment_generator import VALID_MODELS
 
 
@@ -70,6 +71,36 @@ def test_collect_defs_warns_and_skips_block_without_branches(tmp_repo_dir, indat
         expt._collect_experiment_definitions(perturb_block)
 
     assert patch_git.commits == []
+
+
+@pytest.mark.parametrize(
+    ("filename", "original", "params", "expected"),
+    [
+        ("nuopc.runseq", "runSeq::\n@900\n  OCN\n@\n::\n", {"cpl_dt": [1800]}, "@1800"),
+        (
+            "nuopc.runseq",
+            "runSeq::\n@900\n  OCN\n@\n::\n",
+            {"runseq_block": ["@1800\n  ICE\n@"]},
+            "ICE",
+        ),
+        (
+            "ice_in",
+            "&dynamics_nml\n  cosw = 1.0\n  sinw = 0.0\n/\n",
+            {"dynamics_nml": {"turning_angle": [90]}},
+            "sinw = 1.0",
+        ),
+    ],
+)
+def test_broadcast_scalars_reach_format_specific_hooks(tmp_repo_dir, indata, filename, original, params, expected):
+    path = tmp_repo_dir / filename
+    perturbations = {"case": {"branches": ["first", "second"], filename: params}}
+    experiment = pert_exp.PerturbationExperiment(directory=tmp_repo_dir, indata=indata)
+    experiment.configfileupdater = ConfigFileUpdater(tmp_repo_dir)
+
+    for definition in experiment._collect_experiment_definitions(perturbations):
+        path.write_text(original)
+        experiment._apply_updates(definition.file_params)
+        assert expected in path.read_text()
 
 
 def test_apply_updates_with_correct_updaters(tmp_repo_dir, patch_updaters, indata):

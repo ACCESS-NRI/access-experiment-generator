@@ -61,6 +61,13 @@ def _merge_at_root(config: dict, params: dict, target_file: str, directory: Path
     return [(config, params, target_file)]
 
 
+def _unwrap_broadcast(value):
+    """Unwrap a value given once for every experiment branch where a scalar is expected."""
+    if isinstance(value, list) and len(value) == 1:
+        return value[0]
+    return value
+
+
 def _refuse_none(params: dict, path: str) -> None:
     """
     Refuse ~ (None) in the changes to a file that is not a YAML file.
@@ -241,7 +248,7 @@ def _prepare_namelist(config: dict, params: dict, target_file: str, directory: P
             names = {name.lower(): name for name in changes}
             angle_key = names.get("turning_angle")
             if angle_key is not None:
-                turning_angle = changes.pop(angle_key)
+                turning_angle = _from_fortran_text(_unwrap_broadcast(changes.pop(angle_key)))
                 _refuse_none({angle_key: turning_angle}, f"{target_file}.{group_name}")
                 if target_file.endswith(CICE_NAMELISTS):
                     derived = _turning_angle_changes(config, turning_angle)
@@ -348,7 +355,7 @@ def _preprocess_perturbations(fieldname: str, updates: dict, has_perturbations: 
         # A value given once for every branch arrives as a one-element list, which the merge would
         # unwrap for a key of the file but not inside a new perturbation. No field of a perturbation is
         # a one-element list (a separable one has two dimensions and two files), so unwrap it here.
-        q = {k: v[0] if isinstance(v, list) and len(v) == 1 else v for k, v in p.items()}
+        q = {key: _unwrap_broadcast(value) for key, value in p.items()}
         t_ = q.get("type")
 
         if _is_removed_str(t_) or _is_preserved_str(t_):
@@ -442,14 +449,17 @@ def _apply_runseq(config: dict, params: dict, target_file: str, directory: Path,
     if unknown:
         raise ValueError(f"\n -- {target_file}: unknown parameters {unknown}, only {list(_RUNSEQ_PARAMS)} can be set")
 
-    if params.get("runseq_block"):
-        lines = [line.strip() for line in params["runseq_block"].splitlines() if line.strip()]
+    runseq_block = _unwrap_broadcast(params.get("runseq_block"))
+    if runseq_block and not _is_preserved_str(runseq_block):
+        if not isinstance(runseq_block, str):
+            raise ValueError(f"\n -- {target_file}: runseq_block must be text")
+        lines = [line.strip() for line in runseq_block.splitlines() if line.strip()]
         if len(lines) < 2:
             raise ValueError("runseq_block must have at least two lines")
         config["runSeq"] = lines
         return
 
-    cpl_dt = params.get("cpl_dt", PRESERVED)
+    cpl_dt = _unwrap_broadcast(params.get("cpl_dt", PRESERVED))
     if _is_preserved_str(cpl_dt):
         return
     # the new line has to be a time loop itself, so REMOVE or a negative value are refused
