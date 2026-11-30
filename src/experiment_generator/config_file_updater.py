@@ -40,6 +40,7 @@ from stat import S_IMODE
 from tempfile import NamedTemporaryFile
 
 from access.config import (
+    Config,
     FieldTableParser,
     FortranNMLParser,
     JSONParser,
@@ -49,6 +50,7 @@ from access.config import (
     YAMLParser,
 )
 from access.config.config_dict import ConfigBlockList
+from access.config.tree_navigation import entry_nodes
 
 from .common_var import PRESERVED, REMOVED, _is_preserved_str, _is_removed_str
 from .utils import _plain, update_config_entries
@@ -519,19 +521,23 @@ def _typed(value):
     return value
 
 
-def _methods_view(entry: dict) -> dict:
+def _methods_view(entry: Config) -> dict:
     """
-    The methods of a field in the layout of the input: one `{"key", "value"[, "params"]}` per line.
+    Return one `{"key", "value"[, "params"]}` per line in the order written.
     """
-    methods = []
+    # The parsed mapping groups records by key. Recover their source order for positional edits.
+    store = entry._store
+    positions = {id(node): index for index, node in enumerate(entry_nodes(store.tree))}
+    methods = {}
     for key, value in entry.items():
-        if isinstance(value, list) and all(isinstance(record, dict) for record in value):
-            for record in value:
+        ref = store.refs[key]
+        if ref.collected:
+            for node, record in zip(ref.entry_nodes, value, strict=True):
                 params = {k: v for k, v in record.items() if k != "value"}
-                methods.append({"key": key, "value": record["value"], "params": params})
+                methods[positions[id(node)]] = {"key": key, "value": record["value"], "params": params}
         else:
-            methods.append({"key": key, "value": _plain(value)})
-    return {"methods": methods}
+            methods[positions[id(ref.entry_nodes[-1])]] = {"key": key, "value": _plain(value)}
+    return {"methods": [methods[index] for index in sorted(methods)]}
 
 
 def _methods_entry(methods: list) -> dict:

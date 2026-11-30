@@ -1088,6 +1088,23 @@ def test_runseq_block_of_one_line_is_refused(repo_dir):
 # --- field_table ---
 
 
+def test_field_table_positional_updates_follow_interleaved_methods(repo_dir):
+    original = (
+        '"prog_tracers","ocean_mod","temp"\n'
+        '  "rayleigh", "A", "itable=1"\n'
+        "  restart_file = old.nc\n"
+        '  "rayleigh", "B", "itable=2"\n'
+        "/\n"
+    )
+    path = _write(repo_dir, "field_table", original)
+    methods = [PRESERVED, {"key": "restart_file", "value": "new.nc"}]
+    update = {"temp": {"ocean_mod": {"prog_tracers": {"methods": methods}}}}
+
+    ConfigFileUpdater(repo_dir).update_params(update, "field_table")
+
+    assert path.read_text() == original.replace("old.nc", "new.nc")
+
+
 def test_field_table_keeps_unrelated_scalar_list_methods(repo_dir):
     original = '"prog_tracers","ocean_mod","temp"\n  thresholds = 1, 2\n  restart_file = old.nc\n/\n'
     path = _write(repo_dir, "field_table", original)
