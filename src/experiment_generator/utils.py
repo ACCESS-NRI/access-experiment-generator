@@ -166,8 +166,8 @@ def _assign(base: dict, key, value, path: str) -> None:
 
     A `Config` from access-config-utils ties each entry to the text it was read from, so it keeps
     the entry's type. A change of type cannot be written in place: the entry is removed and added
-    again instead, which moves it to the end of its block. (A list of another length is laid out
-    again where it is.)
+    again instead, which moves it to the end of its block. Lists are edited in place.
+    If the parser cannot apply a list edit, keep its original assignments and report the error.
     """
     if not isinstance(base, Config):
         base[key] = value
@@ -176,15 +176,19 @@ def _assign(base: dict, key, value, path: str) -> None:
     value = _plain(value)
     try:
         if key in base:
-            value = _match_number_type(value, base[key])
+            current = base[key]
+            value = _match_number_type(value, current)
             try:
                 base[key] = value
                 return
             except (TypeError, ValueError, SyntaxError):
-                # the type changed, or a value became a block
+                if isinstance(current, ConfigList) and isinstance(value, list):
+                    # Reinserting a refused list would discard array indices, repeat counts
+                    # and other information present only in the original assignments.
+                    raise
                 del base[key]
         base[key] = value
-    except (TypeError, ValueError) as err:
+    except (TypeError, ValueError, SyntaxError) as err:
         raise ValueError(f"\n -- {path}: cannot write {value!r} to this file: {err}") from err
 
 
@@ -230,15 +234,14 @@ def _merge_lists_positional(
     if state is None:
         state = {}
 
-    # If every element in change_list is "REMOVE", remove the whole thing
-    if change_list and len(change_list) == len(base_list) and all(_is_removed_str(c) for c in change_list):
-        return None
-
     base_key = f"{path}::BASE"
     if base_key not in state:
         # deepcopy to avoid later mutations affecting the snapshot
         state[base_key] = deepcopy(base_list)
     base0 = state[base_key]  # stable baseline for all runs
+
+    if change_list and len(change_list) == len(base0) and all(_is_removed_str(c) for c in change_list):
+        return None
 
     # a list without markers replaces the old one, so that a shorter list does not keep the old tail
     # (the baseline is still recorded above, for a later run with markers)
@@ -373,7 +376,7 @@ def update_config_entries(
 
         if isinstance(base.get(k), list) and isinstance(v, list):
             base_list = base[k]
-            # a ConfigList cannot be copied (its elements are tied to the file text), so merge a plain copy
+            # The merge needs a plain list it can rebuild without changing the parsed entry.
             plain_list = list(base_list) if isinstance(base_list, ConfigList) else base_list
             merged = _merge_lists_positional(plain_list, v, path=key_path, state=state, pop_key=pop_key)
             # if merge returned None -> delete key
@@ -381,13 +384,13 @@ def update_config_entries(
                 base.pop(k, None)
                 continue
 
-            # if nothing changes then do nothing to preserve formatting
-            if base_list == merged:
+            if isinstance(base_list, ConfigList):
+                # The parser compares types as well as values (for example, 1 and true).
+                _assign(base, k, merged, key_path)
                 continue
 
-            # a ConfigList can only be written as a whole
-            if isinstance(base_list, ConfigList):
-                _assign(base, k, merged, key_path)
+            # if nothing changes then do nothing to preserve formatting
+            if base_list == merged:
                 continue
 
             # inplace update to preserve formatting and comments

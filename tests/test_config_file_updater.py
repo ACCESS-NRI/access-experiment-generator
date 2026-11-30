@@ -360,6 +360,32 @@ def test_yaml_shorter_list_with_markers_keeps_the_tail(repo_dir):
 # --- Fortran namelists ---
 
 
+@pytest.mark.parametrize(
+    ("assignment", "change", "message"),
+    [
+        ("v(3:4) = 1.0, 2.0", [1.0, 2.0, 3.0], "array qualifiers"),
+        ("v = 3*1.0", [2.0, 1.0, 1.0], "repeat"),
+        ("v = 1, .true.", [True, 1], "type"),
+        ("v = 'a', 'b'", ["REMOVE", "PRESERVE"], "at least two elements"),
+    ],
+)
+def test_namelist_refused_list_edit_keeps_the_original_assignments(repo_dir, assignment, change, message):
+    original = f"&grp\n  {assignment} ! keep this assignment\n/\n"
+    path = _write(repo_dir, "ice_in", original)
+    with pytest.raises(ValueError, match=rf"ice_in\.grp\.v:.*{message}"):
+        ConfigFileUpdater(repo_dir).update_params({"grp": {"v": change}}, "ice_in")
+    assert path.read_text() == original
+
+
+def test_yaml_positional_removal_uses_the_same_baseline_on_rerun(repo_dir):
+    path = _write(repo_dir, "inputs.yaml", "inputs: [a.nc, b.nc]\n")
+    updater = ConfigFileUpdater(repo_dir)
+    state = {}
+    for _ in range(2):
+        updater.update_params({"inputs": ["REMOVE"]}, "inputs.yaml", state=state)
+        assert YAMLParser().parse(path.read_text())["inputs"] == ["b.nc"]
+
+
 def test_namelist_group_value_must_be_dict(repo_dir):
     _write(repo_dir, "dummy.nml", "&grp\n/\n")
     updater = ConfigFileUpdater(repo_dir)
