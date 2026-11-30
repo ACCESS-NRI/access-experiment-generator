@@ -1,6 +1,7 @@
 import json
 import math
 from pathlib import Path
+from stat import S_IMODE
 from textwrap import dedent
 
 import pytest
@@ -302,6 +303,45 @@ def test_nuopc_set_and_remove(repo_dir):
 # --- config.yaml ---
 
 
+@pytest.mark.parametrize("line_ending", ["\n", "\r\n"])
+def test_payu_yaml_update_keeps_mixed_layout_and_mode(repo_dir, line_ending):
+    path = repo_dir / "config.yaml"
+    original = line_ending.join(
+        [
+            "jobname: test_repo",
+            "sync:",
+            "    enabled: False  # leave intact",
+            "    destination: null",
+            "manifest:",
+            "  reproduce:",
+            "    exe: True",
+            "base_date: [ 1900, 1, 1 ]",
+            "queue: normal",
+        ]
+    ).encode()
+    path.write_bytes(original)
+    path.chmod(0o740)
+    sibling = _write(repo_dir, "config.yaml.tmp", "existing file\n")
+
+    ConfigFileUpdater(repo_dir).update_params({"queue": "express"}, "config.yaml")
+
+    assert path.read_bytes() == original.replace(b"queue: normal", b"queue: express")
+    assert S_IMODE(path.stat().st_mode) == 0o740
+    assert sibling.read_text() == "existing file\n"
+
+
+def test_yaml_no_op_keeps_the_original_file(repo_dir):
+    path = repo_dir / "config.yaml"
+    original = b"jobname: test_repo\r\nflag: True\r\n"
+    path.write_bytes(original)
+    before = path.stat()
+
+    ConfigFileUpdater(repo_dir).update_params({"flag": "PRESERVE"}, "config.yaml")
+
+    assert path.read_bytes() == original
+    assert path.stat().st_ino == before.st_ino
+
+
 def test_yaml_jobname_warning(repo_dir):
     _write(repo_dir, "config.yaml", "jobname: existing_job_name\nqueue: normalsr\n")
 
@@ -358,6 +398,32 @@ def test_yaml_shorter_list_with_markers_keeps_the_tail(repo_dir):
 
 
 # --- Fortran namelists ---
+
+
+@pytest.mark.parametrize(
+    ("assignment", "change", "message"),
+    [
+        ("v(3:4) = 1.0, 2.0", [1.0, 2.0, 3.0], "array qualifiers"),
+        ("v = 3*1.0", [2.0, 1.0, 1.0], "repeat"),
+        ("v = 1, .true.", [True, 1], "type"),
+        ("v = 'a', 'b'", ["REMOVE", "PRESERVE"], "at least two elements"),
+    ],
+)
+def test_namelist_refused_list_edit_keeps_the_original_assignments(repo_dir, assignment, change, message):
+    original = f"&grp\n  {assignment} ! keep this assignment\n/\n"
+    path = _write(repo_dir, "ice_in", original)
+    with pytest.raises(ValueError, match=rf"ice_in\.grp\.v:.*{message}"):
+        ConfigFileUpdater(repo_dir).update_params({"grp": {"v": change}}, "ice_in")
+    assert path.read_text() == original
+
+
+def test_yaml_positional_removal_uses_the_same_baseline_on_rerun(repo_dir):
+    path = _write(repo_dir, "inputs.yaml", "inputs: [a.nc, b.nc]\n")
+    updater = ConfigFileUpdater(repo_dir)
+    state = {}
+    for _ in range(2):
+        updater.update_params({"inputs": ["REMOVE"]}, "inputs.yaml", state=state)
+        assert YAMLParser().parse(path.read_text())["inputs"] == ["b.nc"]
 
 
 def test_namelist_group_value_must_be_dict(repo_dir):
@@ -495,6 +561,21 @@ def test_from_fortran_text_follows_the_type_in_the_file(value, current, expected
     assert _from_fortran_text(value, current) == expected
 
 
+@pytest.mark.parametrize(
+    ("before", "change", "expected"),
+    [
+        ("'single'", "'a,b', 'c'", ["a,b", "c"]),
+        ("'a', 'b'", "001", "001"),
+    ],
+)
+def test_namelist_character_values_can_switch_between_scalar_and_list(repo_dir, before, change, expected):
+    _write(repo_dir, "input.nml", f"&grp\n  fields_in = {before}\n/\n")
+
+    ConfigFileUpdater(repo_dir).update_params({"grp": {"fields_in": change}}, "input.nml")
+
+    assert _read(repo_dir, "input.nml")["grp"]["fields_in"] == expected
+
+
 def test_namelist_text_for_string_variables(repo_dir):
     """
     The type of each variable in the file tells a string from a number, and a quoted comma stays in its string.
@@ -504,6 +585,15 @@ def test_namelist_text_for_string_variables(repo_dir):
     ConfigFileUpdater(repo_dir).update_params({"grp": {"shape": "001", "freq": "'m,x', d, x", "n": "5"}}, "ice_in")
 
     assert (repo_dir / "ice_in").read_text() == "&grp\n  shape = '001'\n  freq = 'm,x', 'd', 'x'\n  n = 5\n/\n"
+
+
+def test_cice_dynamics_updates_without_a_turning_angle(repo_dir):
+    original = "&dynamics_nml\n  cosw = 1.0\n  sinw = 0.0\n/\n"
+    path = _write(repo_dir, "ice_in", original)
+
+    ConfigFileUpdater(repo_dir).update_params({"dynamics_nml": {"cosw": 0.5}}, "ice_in")
+
+    assert path.read_text() == original.replace("cosw = 1.0", "cosw = 0.5")
 
 
 def test_turning_angle_compute_and_deletes_key(repo_dir):
@@ -523,6 +613,18 @@ def test_turning_angle_explicit_cos_sin_take_precedence(repo_dir):
 
     assert parsed["dynamics_nml"]["cosw"] == 0.5
     assert math.isclose(parsed["dynamics_nml"]["sinw"], math.sin(math.radians(30)))
+
+
+def test_turning_angle_is_case_insensitive_and_respects_explicit_cosw(repo_dir):
+    _write(repo_dir, "ice_in", "&DYNAMICS_NML\n  COSW = 1.0\n  SINW = 0.0\n/\n")
+    params = {"Dynamics_NML": {"TURNING_ANGLE": 30, "COSW": 0.5}}
+
+    ConfigFileUpdater(repo_dir).update_params(params, "ice_in")
+
+    parsed = _read(repo_dir, "ice_in")["dynamics_nml"]
+    assert "turning_angle" not in parsed
+    assert parsed["cosw"] == 0.5
+    assert math.isclose(parsed["sinw"], math.sin(math.radians(30)))
 
 
 def test_turning_angle_under_other_group_does_not_compute_cos_sin(repo_dir):
@@ -730,6 +832,51 @@ def test_forcing_update_fields(repo_dir, forcing_path):
     assert forcing_path.read_text().startswith('{\n  "inputs": [\n')
 
 
+def test_forcing_list_state_is_isolated_per_field(repo_dir, forcing_path):
+    for field in ("tas", "uas"):
+        ConfigFileUpdater(repo_dir).update_params(
+            {field: {"perturbations": [_pert(value=f"{field}-1.nc"), _pert(value=f"{field}-2.nc")]}},
+            FORCING_FILE,
+        )
+
+    state = {}
+    updates = {field: {"perturbations": _pert(value=f"{field}-new.nc")} for field in ("tas", "uas")}
+    for _ in range(2):
+        ConfigFileUpdater(repo_dir).update_params(updates, FORCING_FILE, state=state)
+        for field in ("tas", "uas"):
+            assert [p["value"] for p in _forcing_field(forcing_path, field)["perturbations"]] == [
+                f"{field}-new.nc",
+                f"{field}-2.nc",
+            ]
+
+
+@pytest.mark.parametrize("marker", ["PRESERVE", "REMOVE"])
+def test_forcing_type_marker_keeps_its_position(repo_dir, forcing_path, marker):
+    first, second = _pert(value="first.nc"), _pert(value="second.nc")
+    updater = ConfigFileUpdater(repo_dir)
+    updater.update_params({"tas": {"perturbations": [first, second]}}, FORCING_FILE)
+
+    replacement = _pert(type="offset", value="new-second.nc")
+    updates = {"tas": {"perturbations": [_pert(type=marker), replacement]}}
+    state = {}
+    for _ in range(2):
+        updater.update_params(updates, FORCING_FILE, state=state)
+        expected = [first, replacement] if marker == "PRESERVE" else [replacement]
+        assert _forcing_field(forcing_path, "tas")["perturbations"] == expected
+
+
+def test_forcing_updates_legacy_single_object_as_a_list(repo_dir, forcing_path):
+    original = json.loads(forcing_path.read_text())
+    original["inputs"][0]["perturbations"] = _pert(comment="existing annotation")
+    forcing_path.write_text(json.dumps(original))
+
+    updates = {"tas": {"perturbations": _pert(value="new.nc", comment="PRESERVE")}}
+    ConfigFileUpdater(repo_dir).update_params(updates, FORCING_FILE)
+    assert _forcing_field(forcing_path, "tas")["perturbations"] == [
+        _pert(value="new.nc", comment="existing annotation")
+    ]
+
+
 def test_forcing_fieldname_not_found_raises(repo_dir, forcing_path):
     original = forcing_path.read_text()
     with pytest.raises(ValueError, match="Did not find a valid perturbed fieldname"):
@@ -818,6 +965,17 @@ def test_forcing_preserved_top_level_keys_are_untouched(repo_dir, forcing_path):
     assert tas["filename"] == "INPUT/tas.nc"
     assert tas["cname"] == "new_cname"
     assert tas["perturbations"] == [_pert()]
+
+
+def test_forcing_preserves_every_existing_perturbation_by_type(repo_dir, forcing_path):
+    updater = ConfigFileUpdater(repo_dir)
+    perts = [_pert(value="first.nc"), _pert(value="second.nc")]
+    updater.update_params({"tas": {"perturbations": perts}}, FORCING_FILE)
+    original = forcing_path.read_bytes()
+
+    updater.update_params({"tas": {"perturbations": [_pert(type=PRESERVED), _pert(type=PRESERVED)]}}, FORCING_FILE)
+
+    assert forcing_path.read_bytes() == original
 
 
 def test_forcing_perturbation_with_preserved_type_is_skipped(repo_dir, forcing_path):
@@ -937,6 +1095,15 @@ def test_runseq_block_replaces_the_whole_sequence(repo_dir):
     assert path.read_text() == "runSeq::\n@1.0\n  MED do_something2\n  OCN\n@\n::\n"
 
 
+def test_runseq_block_must_be_text(repo_dir):
+    path = _write(repo_dir, "nuopc.runseq", RUNSEQ)
+
+    with pytest.raises(ValueError, match="nuopc.runseq: runseq_block must be text"):
+        ConfigFileUpdater(repo_dir).update_params({"runseq_block": 1800}, "nuopc.runseq")
+
+    assert path.read_text() == RUNSEQ
+
+
 def test_runseq_block_of_one_line_is_refused(repo_dir):
     text = "runSeq::\n@1100\n  MED do_something\n@\n::\n"
     path = _write(repo_dir, "nuopc.runseq", text)
@@ -948,6 +1115,48 @@ def test_runseq_block_of_one_line_is_refused(repo_dir):
 
 
 # --- field_table ---
+
+
+def test_field_table_adds_a_field_under_an_existing_type_and_model(repo_dir):
+    original = '"prog_tracers","ocean_mod","temp"\n  restart_file = temp.nc\n/\n'
+    path = _write(repo_dir, "field_table", original)
+    methods = [{"key": "restart_file", "value": "salt.nc"}]
+    update = {"salt": {"ocean_mod": {"prog_tracers": {"methods": methods}}}}
+
+    ConfigFileUpdater(repo_dir).update_params(update, "field_table")
+
+    assert path.read_text().startswith(original)
+    fields = _read(repo_dir, "field_table")["prog_tracers"]["ocean_mod"]
+    assert fields["salt"]["restart_file"] == "salt.nc"
+
+
+def test_field_table_positional_updates_follow_interleaved_methods(repo_dir):
+    original = (
+        '"prog_tracers","ocean_mod","temp"\n'
+        '  "rayleigh", "A", "itable=1"\n'
+        "  restart_file = old.nc\n"
+        '  "rayleigh", "B", "itable=2"\n'
+        "/\n"
+    )
+    path = _write(repo_dir, "field_table", original)
+    methods = [PRESERVED, {"key": "restart_file", "value": "new.nc"}]
+    update = {"temp": {"ocean_mod": {"prog_tracers": {"methods": methods}}}}
+
+    ConfigFileUpdater(repo_dir).update_params(update, "field_table")
+
+    assert path.read_text() == original.replace("old.nc", "new.nc")
+
+
+def test_field_table_keeps_unrelated_scalar_list_methods(repo_dir):
+    original = '"prog_tracers","ocean_mod","temp"\n  thresholds = 1, 2\n  restart_file = old.nc\n/\n'
+    path = _write(repo_dir, "field_table", original)
+    update = {
+        "temp": {"ocean_mod": {"prog_tracers": {"methods": [PRESERVED, {"key": "restart_file", "value": "new.nc"}]}}}
+    }
+
+    ConfigFileUpdater(repo_dir).update_params(update, "field_table")
+
+    assert path.read_text() == original.replace("old.nc", "new.nc")
 
 
 FIELD_TABLE = """# header comment

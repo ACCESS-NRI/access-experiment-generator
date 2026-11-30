@@ -7,6 +7,9 @@ the edits. That covers the parsers from access-config-utils (YAML, JSON, MOM6 in
 run sequence, Fortran namelists and FMS field tables), so one updater serves them all: parse the file,
 merge the parameters from the YAML input with `update_config_entries`, and write the file back.
 
+YAML edits preserve the original text where the parser can apply them in place. If a local
+edit cannot be applied without changing the data, the parser serializes the full YAML document.
+
 A few files need more than that generic merge. Most have a hook that runs on the parsed file first and
 says which part of it to merge which changes into:
  - `config.yaml`: `jobname` is forced to be the name of the experiment directory.
@@ -33,8 +36,11 @@ import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from stat import S_IMODE
+from tempfile import NamedTemporaryFile
 
 from access.config import (
+    Config,
     FieldTableParser,
     FortranNMLParser,
     JSONParser,
@@ -44,6 +50,7 @@ from access.config import (
     YAMLParser,
 )
 from access.config.config_dict import ConfigBlockList
+from access.config.tree_navigation import entry_nodes
 
 from .common_var import PRESERVED, REMOVED, _is_preserved_str, _is_removed_str
 from .utils import _plain, update_config_entries
@@ -54,6 +61,13 @@ MergeTarget = tuple[dict, dict, str]
 
 def _merge_at_root(config: dict, params: dict, target_file: str, directory: Path) -> list[MergeTarget]:
     return [(config, params, target_file)]
+
+
+def _unwrap_broadcast(value):
+    """Unwrap a value given once for every experiment branch where a scalar is expected."""
+    if isinstance(value, list) and len(value) == 1:
+        return value[0]
+    return value
 
 
 def _refuse_none(params: dict, path: str) -> None:
@@ -174,18 +188,18 @@ def _from_fortran_text(value, current=None):
     if not isinstance(value, str):
         return value
     as_string = _holds_strings(current)
-    if as_string and not isinstance(current, list):
-        # a string variable: its new value is the text, without the quotes if it has them
-        return _fortran_constant(value, as_string=True)[1]
-
-    # a single string constant may itself contain commas
-    is_constant, constant = _fortran_constant(value)
-    if is_constant:
-        return constant
+    # A quoted scalar may itself contain commas.
+    if _FORTRAN_STRING.fullmatch(value.strip()):
+        return _fortran_constant(value)[1]
 
     items = _split_fortran_list(value)
     if len(items) == 1:
-        return value
+        is_constant, constant = _fortran_constant(value, as_string)
+        return constant if is_constant else value
+    if isinstance(current, str) and not all(_FORTRAN_STRING.fullmatch(item.strip()) for item in items):
+        # A character scalar may contain bare commas. Only an explicitly quoted list replaces it.
+        return _fortran_constant(value, as_string=True)[1]
+
     constants = [_fortran_constant(item, as_string) for item in items]
     if not all(is_constant for is_constant, _ in constants):
         return value
@@ -232,13 +246,16 @@ def _prepare_namelist(config: dict, params: dict, target_file: str, directory: P
         changes = {var: _from_fortran_text(value, group.get(var)) for var, value in group_value.items()}
 
         # `turning_angle` is never written itself: in CICE namelists, it sets cosw and sinw instead
-        if group_name == "dynamics_nml" and "turning_angle" in changes:
-            # checked here, as it is not among the changes returned
-            _refuse_none({"turning_angle": changes["turning_angle"]}, f"{target_file}.{group_name}")
-            turning_angle = changes.pop("turning_angle")
-            if target_file.endswith(CICE_NAMELISTS):
-                # an explicit cosw or sinw takes precedence
-                changes = {**_turning_angle_changes(config, turning_angle), **changes}
+        if group_name.lower() == "dynamics_nml":
+            names = {name.lower(): name for name in changes}
+            angle_key = names.get("turning_angle")
+            if angle_key is not None:
+                turning_angle = _from_fortran_text(_unwrap_broadcast(changes.pop(angle_key)))
+                _refuse_none({angle_key: turning_angle}, f"{target_file}.{group_name}")
+                if target_file.endswith(CICE_NAMELISTS):
+                    derived = _turning_angle_changes(config, turning_angle)
+                    # Explicit namelist variables take precedence regardless of spelling.
+                    changes = {**{key: value for key, value in derived.items() if key not in names}, **changes}
 
         if group_name not in config:
             config[group_name] = {}
@@ -313,7 +330,7 @@ def _validate_single_perturbation(pert: dict) -> None:
         raise ValueError(f"Invalid perturbation calendar: {pert['calendar']}")
 
 
-def _preprocess_perturbations(fieldname: str, updates: dict) -> None:
+def _preprocess_perturbations(fieldname: str, updates: dict, has_perturbations: bool) -> None:
     """
     Process `updates["perturbations"]`.
     Warns and removes the key from `updates` if unsuitable.
@@ -335,17 +352,18 @@ def _preprocess_perturbations(fieldname: str, updates: dict) -> None:
     elif not isinstance(perts, list) or not all(isinstance(pert, dict) for pert in perts):
         raise TypeError(f"-- forcing.json '{fieldname}': 'perturbations' must be a dict or list of dicts")
 
-    # cleaned is list of dicts
-    cleaned = []
+    cleaned: list[dict | str] = []
     for p in perts:
         # A value given once for every branch arrives as a one-element list, which the merge would
         # unwrap for a key of the file but not inside a new perturbation. No field of a perturbation is
         # a one-element list (a separable one has two dimensions and two files), so unwrap it here.
-        q = {k: v[0] if isinstance(v, list) and len(v) == 1 else v for k, v in p.items()}
+        q = {key: _unwrap_broadcast(value) for key, value in p.items()}
         t_ = q.get("type")
 
-        # skip if REMOVED, and if PRESERVE keep the existing perturbation at this index
         if _is_removed_str(t_) or _is_preserved_str(t_):
+            if has_perturbations:
+                # Keep the slot index for the positional merge.
+                cleaned.append(t_)
             continue
 
         # Drop any fields set to PRESERVE within this perturbation (leave those as-is on disk)
@@ -359,6 +377,7 @@ def _preprocess_perturbations(fieldname: str, updates: dict) -> None:
                 f"Allowed types: {sorted(ALLOWED_PERTURBATION_TYPES)}"
             )
 
+        _validate_single_perturbation(q)
         cleaned.append(q)
 
     if not cleaned:
@@ -371,11 +390,10 @@ def _preprocess_perturbations(fieldname: str, updates: dict) -> None:
         updates.pop("perturbations", None)
         return
 
-    for pert in cleaned:
-        _validate_single_perturbation(pert)
-
-    # keep only the cleaned ones
-    updates["perturbations"] = cleaned
+    if not all(_is_preserved_str(pert) for pert in cleaned):
+        updates["perturbations"] = cleaned
+    else:
+        updates.pop("perturbations")
 
 
 def _prepare_forcing(config: dict, params: dict, target_file: str, directory: Path) -> list[MergeTarget]:
@@ -388,6 +406,7 @@ def _prepare_forcing(config: dict, params: dict, target_file: str, directory: Pa
         if idx is None:
             raise ValueError("Did not find a valid perturbed fieldname!")
 
+        field = config["inputs"][idx]
         updates = dict(field_updates)
         if "perturbations" in updates:
             perts = updates["perturbations"]
@@ -400,18 +419,18 @@ def _prepare_forcing(config: dict, params: dict, target_file: str, directory: Pa
                 # don't touch existing perts for this field
                 updates.pop("perturbations")
             else:
-                _preprocess_perturbations(fieldname, updates)
+                _preprocess_perturbations(fieldname, updates, bool(field.get("perturbations")))
 
         # Drop any top-level keys explicitly marked PRESERVE (do not change this key)
         updates = {k: v for k, v in updates.items() if not _is_preserved_str(v)}
 
-        field = config["inputs"][idx]
         if "perturbations" in updates:
-            # merge into a list, as a single perturbation would otherwise be written as a dict
-            # (a one-element list is taken as a single value for a key that is not a list yet)
-            field.setdefault("perturbations", [])
+            existing = field.setdefault("perturbations", [])
+            if isinstance(existing, dict):
+                # Older generator versions can write one perturbation as an object.
+                field["perturbations"] = [existing]
 
-        targets.append((field, updates, target_file))
+        targets.append((field, updates, f"{target_file}[{fieldname!r}]"))
 
     return targets
 
@@ -432,14 +451,17 @@ def _apply_runseq(config: dict, params: dict, target_file: str, directory: Path,
     if unknown:
         raise ValueError(f"\n -- {target_file}: unknown parameters {unknown}, only {list(_RUNSEQ_PARAMS)} can be set")
 
-    if params.get("runseq_block"):
-        lines = [line.strip() for line in params["runseq_block"].splitlines() if line.strip()]
+    runseq_block = _unwrap_broadcast(params.get("runseq_block"))
+    if runseq_block and not _is_preserved_str(runseq_block):
+        if not isinstance(runseq_block, str):
+            raise ValueError(f"\n -- {target_file}: runseq_block must be text")
+        lines = [line.strip() for line in runseq_block.splitlines() if line.strip()]
         if len(lines) < 2:
             raise ValueError("runseq_block must have at least two lines")
         config["runSeq"] = lines
         return
 
-    cpl_dt = params.get("cpl_dt", PRESERVED)
+    cpl_dt = _unwrap_broadcast(params.get("cpl_dt", PRESERVED))
     if _is_preserved_str(cpl_dt):
         return
     # the new line has to be a time loop itself, so REMOVE or a negative value are refused
@@ -499,19 +521,23 @@ def _typed(value):
     return value
 
 
-def _methods_view(entry: dict) -> dict:
+def _methods_view(entry: Config) -> dict:
     """
-    The methods of a field in the layout of the input: one `{"key", "value"[, "params"]}` per line.
+    Return one `{"key", "value"[, "params"]}` per line in the order written.
     """
-    methods = []
+    # The parsed mapping groups records by key. Recover their source order for positional edits.
+    store = entry._store
+    positions = {id(node): index for index, node in enumerate(entry_nodes(store.tree))}
+    methods = {}
     for key, value in entry.items():
-        if isinstance(value, list):
-            for record in value:
+        ref = store.refs[key]
+        if ref.collected:
+            for node, record in zip(ref.entry_nodes, value, strict=True):
                 params = {k: v for k, v in record.items() if k != "value"}
-                methods.append({"key": key, "value": record["value"], "params": params})
+                methods[positions[id(node)]] = {"key": key, "value": record["value"], "params": params}
         else:
-            methods.append({"key": key, "value": value})
-    return {"methods": methods}
+            methods[positions[id(ref.entry_nodes[-1])]] = {"key": key, "value": _plain(value)}
+    return {"methods": [methods[index] for index in sorted(methods)]}
 
 
 def _methods_entry(methods: list) -> dict:
@@ -542,16 +568,16 @@ def _sync_entry(block: dict, entry: dict) -> None:
     for key in [key for key in block if key not in entry]:
         del block[key]
     for key, value in entry.items():
-        if key in block and block[key] == value:
-            continue
-        try:
-            block[key] = value
-        except (TypeError, ValueError):
-            # the value cannot take the place of the old one (another type, or a list of another
-            # shape): write it anew, at the end
-            if key in block:
+        if key in block:
+            if block[key] == value:
+                continue
+            try:
+                block[key] = value
+                continue
+            except (TypeError, ValueError):
+                # Write a changed type afresh when it cannot replace the existing method in place.
                 del block[key]
-            block[key] = value
+        block[key] = value
 
 
 def _sync(config: dict, wanted: dict, spelling: dict) -> None:
@@ -686,7 +712,8 @@ class ConfigFileUpdater:
             raise ValueError(f"No parser available for {filename}")
 
         path = self.directory / filename
-        text = path.read_text(encoding="utf-8")
+        original = path.read_bytes()
+        text = original.decode("utf-8")
         try:
             config = fmt.parser().parse(text)
         except Exception as err:
@@ -696,8 +723,7 @@ class ConfigFileUpdater:
             ) from err
 
         if fmt.apply is not None:
-            if not fmt.accepts_none:
-                _refuse_none(param_dict, filename)
+            _refuse_none(param_dict, filename)
             fmt.apply(config, param_dict, filename, self.directory, state)
         else:
             for base, changes, change_path in fmt.prepare(config, param_dict, filename, self.directory):
@@ -706,7 +732,18 @@ class ConfigFileUpdater:
                     _refuse_none(changes, change_path)
                 update_config_entries(base, changes, pop_key=True, path=change_path, state=state)
 
-        # write to a temporary file first, so that a failure cannot leave the file half written
-        tmp_path = path.with_name(path.name + ".tmp")
-        tmp_path.write_text(str(config), encoding="utf-8")
-        tmp_path.replace(path)
+        updated = str(config).encode("utf-8")
+        if updated == original:
+            return
+
+        # Write beside the destination so replacement stays atomic.
+        mode = S_IMODE(path.stat().st_mode)
+        tmp_file = NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False)
+        tmp_path = Path(tmp_file.name)
+        try:
+            with tmp_file:
+                tmp_file.write(updated)
+            tmp_path.chmod(mode)
+            tmp_path.replace(path)
+        finally:
+            tmp_path.unlink(missing_ok=True)
