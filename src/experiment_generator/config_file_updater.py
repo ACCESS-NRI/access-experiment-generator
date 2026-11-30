@@ -313,7 +313,7 @@ def _validate_single_perturbation(pert: dict) -> None:
         raise ValueError(f"Invalid perturbation calendar: {pert['calendar']}")
 
 
-def _preprocess_perturbations(fieldname: str, updates: dict) -> None:
+def _preprocess_perturbations(fieldname: str, updates: dict, has_perturbations: bool) -> None:
     """
     Process `updates["perturbations"]`.
     Warns and removes the key from `updates` if unsuitable.
@@ -335,8 +335,7 @@ def _preprocess_perturbations(fieldname: str, updates: dict) -> None:
     elif not isinstance(perts, list) or not all(isinstance(pert, dict) for pert in perts):
         raise TypeError(f"-- forcing.json '{fieldname}': 'perturbations' must be a dict or list of dicts")
 
-    # cleaned is list of dicts
-    cleaned = []
+    cleaned: list[dict | str] = []
     for p in perts:
         # A value given once for every branch arrives as a one-element list, which the merge would
         # unwrap for a key of the file but not inside a new perturbation. No field of a perturbation is
@@ -344,8 +343,10 @@ def _preprocess_perturbations(fieldname: str, updates: dict) -> None:
         q = {k: v[0] if isinstance(v, list) and len(v) == 1 else v for k, v in p.items()}
         t_ = q.get("type")
 
-        # skip if REMOVED, and if PRESERVE keep the existing perturbation at this index
         if _is_removed_str(t_) or _is_preserved_str(t_):
+            if has_perturbations:
+                # Keep the slot index for the positional merge.
+                cleaned.append(t_)
             continue
 
         # Drop any fields set to PRESERVE within this perturbation (leave those as-is on disk)
@@ -359,6 +360,7 @@ def _preprocess_perturbations(fieldname: str, updates: dict) -> None:
                 f"Allowed types: {sorted(ALLOWED_PERTURBATION_TYPES)}"
             )
 
+        _validate_single_perturbation(q)
         cleaned.append(q)
 
     if not cleaned:
@@ -371,11 +373,10 @@ def _preprocess_perturbations(fieldname: str, updates: dict) -> None:
         updates.pop("perturbations", None)
         return
 
-    for pert in cleaned:
-        _validate_single_perturbation(pert)
-
-    # keep only the cleaned ones
-    updates["perturbations"] = cleaned
+    if not all(_is_preserved_str(pert) for pert in cleaned):
+        updates["perturbations"] = cleaned
+    else:
+        updates.pop("perturbations")
 
 
 def _prepare_forcing(config: dict, params: dict, target_file: str, directory: Path) -> list[MergeTarget]:
@@ -388,6 +389,7 @@ def _prepare_forcing(config: dict, params: dict, target_file: str, directory: Pa
         if idx is None:
             raise ValueError("Did not find a valid perturbed fieldname!")
 
+        field = config["inputs"][idx]
         updates = dict(field_updates)
         if "perturbations" in updates:
             perts = updates["perturbations"]
@@ -400,18 +402,18 @@ def _prepare_forcing(config: dict, params: dict, target_file: str, directory: Pa
                 # don't touch existing perts for this field
                 updates.pop("perturbations")
             else:
-                _preprocess_perturbations(fieldname, updates)
+                _preprocess_perturbations(fieldname, updates, bool(field.get("perturbations")))
 
         # Drop any top-level keys explicitly marked PRESERVE (do not change this key)
         updates = {k: v for k, v in updates.items() if not _is_preserved_str(v)}
 
-        field = config["inputs"][idx]
         if "perturbations" in updates:
-            # merge into a list, as a single perturbation would otherwise be written as a dict
-            # (a one-element list is taken as a single value for a key that is not a list yet)
-            field.setdefault("perturbations", [])
+            existing = field.setdefault("perturbations", [])
+            if isinstance(existing, dict):
+                # Older generator versions can write one perturbation as an object.
+                field["perturbations"] = [existing]
 
-        targets.append((field, updates, target_file))
+        targets.append((field, updates, f"{target_file}[{fieldname!r}]"))
 
     return targets
 

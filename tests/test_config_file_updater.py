@@ -730,6 +730,51 @@ def test_forcing_update_fields(repo_dir, forcing_path):
     assert forcing_path.read_text().startswith('{\n  "inputs": [\n')
 
 
+def test_forcing_list_state_is_isolated_per_field(repo_dir, forcing_path):
+    for field in ("tas", "uas"):
+        ConfigFileUpdater(repo_dir).update_params(
+            {field: {"perturbations": [_pert(value=f"{field}-1.nc"), _pert(value=f"{field}-2.nc")]}},
+            FORCING_FILE,
+        )
+
+    state = {}
+    updates = {field: {"perturbations": _pert(value=f"{field}-new.nc")} for field in ("tas", "uas")}
+    for _ in range(2):
+        ConfigFileUpdater(repo_dir).update_params(updates, FORCING_FILE, state=state)
+        for field in ("tas", "uas"):
+            assert [p["value"] for p in _forcing_field(forcing_path, field)["perturbations"]] == [
+                f"{field}-new.nc",
+                f"{field}-2.nc",
+            ]
+
+
+@pytest.mark.parametrize("marker", ["PRESERVE", "REMOVE"])
+def test_forcing_type_marker_keeps_its_position(repo_dir, forcing_path, marker):
+    first, second = _pert(value="first.nc"), _pert(value="second.nc")
+    updater = ConfigFileUpdater(repo_dir)
+    updater.update_params({"tas": {"perturbations": [first, second]}}, FORCING_FILE)
+
+    replacement = _pert(type="offset", value="new-second.nc")
+    updates = {"tas": {"perturbations": [_pert(type=marker), replacement]}}
+    state = {}
+    for _ in range(2):
+        updater.update_params(updates, FORCING_FILE, state=state)
+        expected = [first, replacement] if marker == "PRESERVE" else [replacement]
+        assert _forcing_field(forcing_path, "tas")["perturbations"] == expected
+
+
+def test_forcing_updates_legacy_single_object_as_a_list(repo_dir, forcing_path):
+    original = json.loads(forcing_path.read_text())
+    original["inputs"][0]["perturbations"] = _pert(comment="existing annotation")
+    forcing_path.write_text(json.dumps(original))
+
+    updates = {"tas": {"perturbations": _pert(value="new.nc", comment="PRESERVE")}}
+    ConfigFileUpdater(repo_dir).update_params(updates, FORCING_FILE)
+    assert _forcing_field(forcing_path, "tas")["perturbations"] == [
+        _pert(value="new.nc", comment="existing annotation")
+    ]
+
+
 def test_forcing_fieldname_not_found_raises(repo_dir, forcing_path):
     original = forcing_path.read_text()
     with pytest.raises(ValueError, match="Did not find a valid perturbed fieldname"):
