@@ -568,16 +568,16 @@ def _sync_entry(block: dict, entry: dict) -> None:
     for key in [key for key in block if key not in entry]:
         del block[key]
     for key, value in entry.items():
-        if key in block and block[key] == value:
-            continue
-        try:
-            block[key] = value
-        except (TypeError, ValueError):
-            # the value cannot take the place of the old one (another type, or a list of another
-            # shape): write it anew, at the end
-            if key in block:
+        if key in block:
+            if block[key] == value:
+                continue
+            try:
+                block[key] = value
+                continue
+            except (TypeError, ValueError):
+                # Write a changed type afresh when it cannot replace the existing method in place.
                 del block[key]
-            block[key] = value
+        block[key] = value
 
 
 def _sync(config: dict, wanted: dict, spelling: dict) -> None:
@@ -723,8 +723,7 @@ class ConfigFileUpdater:
             ) from err
 
         if fmt.apply is not None:
-            if not fmt.accepts_none:
-                _refuse_none(param_dict, filename)
+            _refuse_none(param_dict, filename)
             fmt.apply(config, param_dict, filename, self.directory, state)
         else:
             for base, changes, change_path in fmt.prepare(config, param_dict, filename, self.directory):

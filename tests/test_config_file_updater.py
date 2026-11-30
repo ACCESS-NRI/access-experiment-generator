@@ -587,6 +587,15 @@ def test_namelist_text_for_string_variables(repo_dir):
     assert (repo_dir / "ice_in").read_text() == "&grp\n  shape = '001'\n  freq = 'm,x', 'd', 'x'\n  n = 5\n/\n"
 
 
+def test_cice_dynamics_updates_without_a_turning_angle(repo_dir):
+    original = "&dynamics_nml\n  cosw = 1.0\n  sinw = 0.0\n/\n"
+    path = _write(repo_dir, "ice_in", original)
+
+    ConfigFileUpdater(repo_dir).update_params({"dynamics_nml": {"cosw": 0.5}}, "ice_in")
+
+    assert path.read_text() == original.replace("cosw = 1.0", "cosw = 0.5")
+
+
 def test_turning_angle_compute_and_deletes_key(repo_dir):
     _write(repo_dir, "ice_in", "&dynamics_nml\n/\n")
     ConfigFileUpdater(repo_dir).update_params({"dynamics_nml": {"turning_angle": 30}}, "ice_in")
@@ -958,6 +967,17 @@ def test_forcing_preserved_top_level_keys_are_untouched(repo_dir, forcing_path):
     assert tas["perturbations"] == [_pert()]
 
 
+def test_forcing_preserves_every_existing_perturbation_by_type(repo_dir, forcing_path):
+    updater = ConfigFileUpdater(repo_dir)
+    perts = [_pert(value="first.nc"), _pert(value="second.nc")]
+    updater.update_params({"tas": {"perturbations": perts}}, FORCING_FILE)
+    original = forcing_path.read_bytes()
+
+    updater.update_params({"tas": {"perturbations": [_pert(type=PRESERVED), _pert(type=PRESERVED)]}}, FORCING_FILE)
+
+    assert forcing_path.read_bytes() == original
+
+
 def test_forcing_perturbation_with_preserved_type_is_skipped(repo_dir, forcing_path):
     params = {
         "tas": {
@@ -1075,6 +1095,15 @@ def test_runseq_block_replaces_the_whole_sequence(repo_dir):
     assert path.read_text() == "runSeq::\n@1.0\n  MED do_something2\n  OCN\n@\n::\n"
 
 
+def test_runseq_block_must_be_text(repo_dir):
+    path = _write(repo_dir, "nuopc.runseq", RUNSEQ)
+
+    with pytest.raises(ValueError, match="nuopc.runseq: runseq_block must be text"):
+        ConfigFileUpdater(repo_dir).update_params({"runseq_block": 1800}, "nuopc.runseq")
+
+    assert path.read_text() == RUNSEQ
+
+
 def test_runseq_block_of_one_line_is_refused(repo_dir):
     text = "runSeq::\n@1100\n  MED do_something\n@\n::\n"
     path = _write(repo_dir, "nuopc.runseq", text)
@@ -1086,6 +1115,19 @@ def test_runseq_block_of_one_line_is_refused(repo_dir):
 
 
 # --- field_table ---
+
+
+def test_field_table_adds_a_field_under_an_existing_type_and_model(repo_dir):
+    original = '"prog_tracers","ocean_mod","temp"\n  restart_file = temp.nc\n/\n'
+    path = _write(repo_dir, "field_table", original)
+    methods = [{"key": "restart_file", "value": "salt.nc"}]
+    update = {"salt": {"ocean_mod": {"prog_tracers": {"methods": methods}}}}
+
+    ConfigFileUpdater(repo_dir).update_params(update, "field_table")
+
+    assert path.read_text().startswith(original)
+    fields = _read(repo_dir, "field_table")["prog_tracers"]["ocean_mod"]
+    assert fields["salt"]["restart_file"] == "salt.nc"
 
 
 def test_field_table_positional_updates_follow_interleaved_methods(repo_dir):
