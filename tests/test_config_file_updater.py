@@ -561,6 +561,21 @@ def test_from_fortran_text_follows_the_type_in_the_file(value, current, expected
     assert _from_fortran_text(value, current) == expected
 
 
+@pytest.mark.parametrize(
+    ("before", "change", "expected"),
+    [
+        ("'single'", "'a,b', 'c'", ["a,b", "c"]),
+        ("'a', 'b'", "001", "001"),
+    ],
+)
+def test_namelist_character_values_can_switch_between_scalar_and_list(repo_dir, before, change, expected):
+    _write(repo_dir, "input.nml", f"&grp\n  fields_in = {before}\n/\n")
+
+    ConfigFileUpdater(repo_dir).update_params({"grp": {"fields_in": change}}, "input.nml")
+
+    assert _read(repo_dir, "input.nml")["grp"]["fields_in"] == expected
+
+
 def test_namelist_text_for_string_variables(repo_dir):
     """
     The type of each variable in the file tells a string from a number, and a quoted comma stays in its string.

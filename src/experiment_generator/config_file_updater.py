@@ -179,18 +179,18 @@ def _from_fortran_text(value, current=None):
     if not isinstance(value, str):
         return value
     as_string = _holds_strings(current)
-    if as_string and not isinstance(current, list):
-        # a string variable: its new value is the text, without the quotes if it has them
-        return _fortran_constant(value, as_string=True)[1]
-
-    # a single string constant may itself contain commas
-    is_constant, constant = _fortran_constant(value)
-    if is_constant:
-        return constant
+    # A quoted scalar may itself contain commas.
+    if _FORTRAN_STRING.fullmatch(value.strip()):
+        return _fortran_constant(value)[1]
 
     items = _split_fortran_list(value)
     if len(items) == 1:
-        return value
+        is_constant, constant = _fortran_constant(value, as_string)
+        return constant if is_constant else value
+    if isinstance(current, str) and not all(_FORTRAN_STRING.fullmatch(item.strip()) for item in items):
+        # A character scalar may contain bare commas. Only an explicitly quoted list replaces it.
+        return _fortran_constant(value, as_string=True)[1]
+
     constants = [_fortran_constant(item, as_string) for item in items]
     if not all(is_constant for is_constant, _ in constants):
         return value
