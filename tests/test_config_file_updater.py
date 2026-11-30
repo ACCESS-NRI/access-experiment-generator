@@ -591,6 +591,18 @@ def test_turning_angle_explicit_cos_sin_take_precedence(repo_dir):
     assert math.isclose(parsed["dynamics_nml"]["sinw"], math.sin(math.radians(30)))
 
 
+def test_turning_angle_is_case_insensitive_and_respects_explicit_cosw(repo_dir):
+    _write(repo_dir, "ice_in", "&DYNAMICS_NML\n  COSW = 1.0\n  SINW = 0.0\n/\n")
+    params = {"Dynamics_NML": {"TURNING_ANGLE": 30, "COSW": 0.5}}
+
+    ConfigFileUpdater(repo_dir).update_params(params, "ice_in")
+
+    parsed = _read(repo_dir, "ice_in")["dynamics_nml"]
+    assert "turning_angle" not in parsed
+    assert parsed["cosw"] == 0.5
+    assert math.isclose(parsed["sinw"], math.sin(math.radians(30)))
+
+
 def test_turning_angle_under_other_group_does_not_compute_cos_sin(repo_dir):
     _write(repo_dir, "ice_in", "&grp\n/\n")
     ConfigFileUpdater(repo_dir).update_params({"grp": {"turning_angle": 20}}, "ice_in")

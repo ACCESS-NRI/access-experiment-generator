@@ -237,13 +237,16 @@ def _prepare_namelist(config: dict, params: dict, target_file: str, directory: P
         changes = {var: _from_fortran_text(value, group.get(var)) for var, value in group_value.items()}
 
         # `turning_angle` is never written itself: in CICE namelists, it sets cosw and sinw instead
-        if group_name == "dynamics_nml" and "turning_angle" in changes:
-            # checked here, as it is not among the changes returned
-            _refuse_none({"turning_angle": changes["turning_angle"]}, f"{target_file}.{group_name}")
-            turning_angle = changes.pop("turning_angle")
-            if target_file.endswith(CICE_NAMELISTS):
-                # an explicit cosw or sinw takes precedence
-                changes = {**_turning_angle_changes(config, turning_angle), **changes}
+        if group_name.lower() == "dynamics_nml":
+            names = {name.lower(): name for name in changes}
+            angle_key = names.get("turning_angle")
+            if angle_key is not None:
+                turning_angle = changes.pop(angle_key)
+                _refuse_none({angle_key: turning_angle}, f"{target_file}.{group_name}")
+                if target_file.endswith(CICE_NAMELISTS):
+                    derived = _turning_angle_changes(config, turning_angle)
+                    # Explicit namelist variables take precedence regardless of spelling.
+                    changes = {**{key: value for key, value in derived.items() if key not in names}, **changes}
 
         if group_name not in config:
             config[group_name] = {}
