@@ -27,7 +27,7 @@ In the first, `fruits` is a list of three strings. In the second, `settings` is 
 
 ### Nested structures
 
-You can nest dictionaries and lists arbitrarily. For example, you might have a dictionary that contains a list, or a list of dictionaries. Ensure the nesting in your YAML experiment plan matches the nesting of parameters in the model config files. For example, if a namelist parameter resides within a group, represent it as a nested dict under that group key (as we did with `date_manager_nml` in [YAML Guide](pages/Yaml-guide.md)). If a configuration file has a list of items (like a list of modules to load), you might represent it as a list in YAML.
+You can nest dictionaries and lists arbitrarily. For example, you might have a dictionary that contains a list, or a list of dictionaries. Ensure the nesting in your YAML experiment plan matches the nesting of parameters in the model config files. For example, if a namelist parameter resides within a group, represent it as a nested dict under that group key (as we did with `date_manager_nml` in [YAML Guide](Yaml-guide.md)). If a configuration file has a list of items (like a list of modules to load), you might represent it as a list in YAML.
 
 ### Some examples
 
@@ -84,8 +84,10 @@ This means every experiment gets `a=10` and `flag="on"`. If you truly need a dif
 
   - **2.6 Filtering and removal rules:** The generator applies automatic filtering rules to clean up lists and dictionaries. This prevents placeholders or "removed" markers from leaking into the final configurations.
 
-    - Removal markers: Any of `REMOVE`, `~` and `null`.
+    - Removal marker: `REMOVE`. `~` and `null` are not markers: they are a null value, which only YAML files accept (use `REMOVE` or `PRESERVE` in any other file).
     - Empty lists or dicts: If a list or dict ends up empty after filtering, it is also discarded.
+
+  - **2.7 Writing a list into the file:** Once the value for an experiment is chosen, a list in it replaces the whole list in the file, whatever their lengths. A list that holds a `PRESERVE` or `REMOVE` marker (at any depth), or a dict, is instead merged element by element: `PRESERVE` keeps an element, `REMOVE` drops it, and the elements after the end of the list are kept. For example, with `input: [a.nc, b.nc, c.nc]` in the file, `[new.nc]` gives `[new.nc]`, while `[new.nc, PRESERVE]` gives `[new.nc, b.nc, c.nc]`.
 
 This Perturbation Cookbook is meant to serve as a reference for crafting the YAML. If your experiments aren’t behaving as expected, double-check the YAML format against these rules. Additionally, the tool will warn or error out in many cases where the input is ambiguous or inconsistent (for example, if you forgot to provide the `branches` key in a block, it will warn and skip that block).
 

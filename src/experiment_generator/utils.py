@@ -12,6 +12,7 @@ This module provides helper functions
 from collections.abc import Mapping, Sequence
 from .common_var import _is_removed_str, _is_preserved_str, _is_seq
 from copy import deepcopy
+from access.config import Config, ConfigList
 
 
 def _path_join(path: str, key: str) -> str:
@@ -115,11 +116,72 @@ class PositionalMergeError(ValueError):
     pass
 
 
+def _plain(value):
+    """
+    Return `value` with its mappings and sequences made plain dicts and lists, item by item.
+
+    The scalars are left as they are: a parsed `Config` takes ruamel.yaml's subclasses of the builtin
+    types, such as `ScalarFloat`, as the builtins they stand for.
+    """
+    if isinstance(value, Mapping):
+        return {k: _plain(v) for k, v in value.items()}
+    if _is_seq(value):
+        return [_plain(v) for v in value]
+    return value
+
+
+def _assign(base: dict, key, value, path: str) -> None:
+    """
+    Set `base[key] = value`, whichever parser `base` came from.
+
+    A `Config` from access-config-utils ties each entry to the text it was read from. The parsers
+    are made to take a change of type, which is written where the old value was. What they cannot
+    write there (e.g. a block for a scalar, or a scalar for a list written with a repeat count) is
+    removed and added again instead, which moves it to the end of its block. If the parser cannot
+    apply a list edit, keep its original assignments and report the error.
+    """
+    if not isinstance(base, Config):
+        base[key] = value
+        return
+
+    try:
+        if key in base:
+            current = base[key]
+            try:
+                base[key] = value
+                return
+            except (TypeError, ValueError, SyntaxError):
+                if isinstance(current, ConfigList) and isinstance(value, list):
+                    # Reinserting a refused list would discard array indices, repeat counts
+                    # and other information present only in the original assignments.
+                    raise
+                del base[key]
+        base[key] = value
+    except (TypeError, ValueError, SyntaxError) as err:
+        raise ValueError(f"\n -- {path}: cannot write {value!r} to this file: {err}") from err
+
+
+def _is_plain_item(x) -> bool:
+    """
+    Check that `x` holds no "REMOVE"/"PRESERVE" marker and no mapping, at any depth.
+    """
+    if _is_removed_str(x) or _is_preserved_str(x) or isinstance(x, Mapping):
+        return False
+    if _is_seq(x):
+        return all(_is_plain_item(item) for item in x)
+    return True
+
+
 def _merge_lists_positional(
     base_list: list, change_list: list, *, path: str, state: dict | None, pop_key: bool
 ) -> list | None:
     """
-    Merge two lists by index:
+    Merge two lists.
+
+    A non-empty change_list with no "REMOVE"/"PRESERVE" marker and no mapping (at any depth)
+    is the whole new list: it replaces base_list, whatever the lengths of the two lists.
+
+    Any other change_list is merged by index:
 
     - For indices i present in change_list:
         * if change[i] is "PRESERVE" -> keep base[i] as-is (skip)
@@ -141,15 +203,19 @@ def _merge_lists_positional(
     if state is None:
         state = {}
 
-    # If every element in change_list is "REMOVE", remove the whole thing
-    if change_list and len(change_list) == len(base_list) and all(_is_removed_str(c) for c in change_list):
-        return None
-
     base_key = f"{path}::BASE"
     if base_key not in state:
         # deepcopy to avoid later mutations affecting the snapshot
         state[base_key] = deepcopy(base_list)
     base0 = state[base_key]  # stable baseline for all runs
+
+    if change_list and len(change_list) == len(base0) and all(_is_removed_str(c) for c in change_list):
+        return None
+
+    # a list without markers replaces the old one, so that a shorter list does not keep the old tail
+    # (the baseline is still recorded above, for a later run with markers)
+    if change_list and _is_plain_item(change_list):
+        return type(base_list)(_clean_removes(change_list, pop_key=pop_key))
 
     def _baseline_slot(i: int):
         """
@@ -233,6 +299,8 @@ def update_config_entries(
     Recursively update or remove entries in a nested dictionary in place.
 
     - If both base[k] and change[k] are mappings, merge recursively.
+    - If both are lists, a list without "REMOVE"/"PRESERVE" markers or mappings replaces the old one,
+      and any other list is merged by index (see `_merge_lists_positional`).
     - Otherwise, the change is cleaned (via _clean_removes) and assigned.
       Cleaning rules:
         * "REMOVE" in mappings -> drop key (pop_key=True) or set None (pop_key=False).
@@ -276,18 +344,25 @@ def update_config_entries(
             continue
 
         if isinstance(base.get(k), list) and isinstance(v, list):
-            merged = _merge_lists_positional(base[k], v, path=key_path, state=state, pop_key=pop_key)
+            base_list = base[k]
+            # The merge needs a plain list it can rebuild without changing the parsed entry.
+            plain_list = list(base_list) if isinstance(base_list, ConfigList) else base_list
+            merged = _merge_lists_positional(plain_list, v, path=key_path, state=state, pop_key=pop_key)
             # if merge returned None -> delete key
             if merged is None or (pop_key and isinstance(merged, list) and len(merged) == 0):
                 base.pop(k, None)
                 continue
 
-            # inplace update to preserve formatting and comments
-            base_list = base[k]
+            if isinstance(base_list, ConfigList):
+                # The parser compares types as well as values (for example, 1 and true).
+                _assign(base, k, merged, key_path)
+                continue
 
             # if nothing changes then do nothing to preserve formatting
             if base_list == merged:
                 continue
+
+            # inplace update to preserve formatting and comments
 
             # overwrite existing slots
             n = min(len(base_list), len(merged))
@@ -317,6 +392,6 @@ def update_config_entries(
                     # special case: cleaned to empty sequence and pop_key=True -> remove key
                     base.pop(k, None)
                     continue
-            base[k] = val
+            _assign(base, k, val, key_path)
         else:
             base.pop(k, None)
