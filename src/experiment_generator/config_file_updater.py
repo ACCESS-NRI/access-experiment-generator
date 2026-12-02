@@ -731,4 +731,6 @@ class ConfigFileUpdater:
                     _refuse_none(changes, change_path)
                 update_config_entries(base, changes, pop_key=True, path=change_path, state=state)
 
-        config.save(path)
+        # A configuration linked to a file outside the repository is replaced by a file of its
+        # own, so that the edit is committed with the branch and reaches no one else's file.
+        config.save(path, follow_symlinks=False)

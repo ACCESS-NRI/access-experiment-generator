@@ -342,6 +342,24 @@ def test_yaml_no_op_keeps_the_original_file(repo_dir):
     assert path.stat().st_ino == before.st_ino
 
 
+def test_symlinked_config_is_replaced_by_a_file_and_its_target_left_alone(repo_dir, tmp_path):
+    """
+    A configuration linked to a file outside the repository gets a file of its own, which the
+    branch commits, and the file it pointed to, which other experiments may use, is unchanged.
+    """
+    shared = tmp_path / "shared" / "config.yaml"
+    shared.parent.mkdir()
+    shared.write_text("jobname: test_repo\nqueue: normal\n")
+    path = repo_dir / "config.yaml"
+    path.symlink_to(shared)
+
+    ConfigFileUpdater(repo_dir).update_params({"queue": "express"}, "config.yaml")
+
+    assert not path.is_symlink()
+    assert path.read_text() == "jobname: test_repo\nqueue: express\n"
+    assert shared.read_text() == "jobname: test_repo\nqueue: normal\n"
+
+
 def test_yaml_jobname_warning(repo_dir):
     _write(repo_dir, "config.yaml", "jobname: existing_job_name\nqueue: normalsr\n")
 
