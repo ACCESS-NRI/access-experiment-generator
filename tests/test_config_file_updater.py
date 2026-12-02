@@ -405,7 +405,6 @@ def test_yaml_shorter_list_with_markers_keeps_the_tail(repo_dir):
     [
         ("v(3:4) = 1.0, 2.0", [1.0, 2.0, 3.0], "array qualifiers"),
         ("v = 3*1.0", [2.0, 1.0, 1.0], "repeat"),
-        ("v = 1, .true.", [True, 1], "type"),
         ("v = 'a', 'b'", ["REMOVE", "PRESERVE"], "at least two elements"),
     ],
 )
@@ -415,6 +414,17 @@ def test_namelist_refused_list_edit_keeps_the_original_assignments(repo_dir, ass
     with pytest.raises(ValueError, match=rf"ice_in\.grp\.v:.*{message}"):
         ConfigFileUpdater(repo_dir).update_params({"grp": {"v": change}}, "ice_in")
     assert path.read_text() == original
+
+
+def test_namelist_value_of_another_type_keeps_its_place_and_comment(repo_dir):
+    """
+    A value of another type, here a list for a single string, is written where the old one was.
+    """
+    path = _write(repo_dir, "input.nml", "&grp\n  fields_in = 'single'  ! the input field\n  other = 1\n/\n")
+
+    ConfigFileUpdater(repo_dir).update_params({"grp": {"fields_in": "'a,b', 'c'"}}, "input.nml")
+
+    assert path.read_text() == "&grp\n  fields_in = 'a,b', 'c'  ! the input field\n  other = 1\n/\n"
 
 
 def test_yaml_positional_removal_uses_the_same_baseline_on_rerun(repo_dir):
@@ -1404,7 +1414,7 @@ def test_values_from_the_yaml_input_are_written(repo_dir):
     updated = _update_field_table(repo_dir, params)
 
     assert FieldTableParser().parse(updated)["prog_tracers"]["ocean_mod"]["temp"]["min_tracer_limit"] == 0.5
-    assert '"profile_type", "fixed", "surface_value=1e-06" /' in updated
+    assert '"profile_type", "fixed", "surface_value=1.e-6" /' in updated
 
 
 @pytest.mark.parametrize(

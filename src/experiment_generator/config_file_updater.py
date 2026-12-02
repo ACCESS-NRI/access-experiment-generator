@@ -36,11 +36,11 @@ import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from stat import S_IMODE
-from tempfile import NamedTemporaryFile
 
 from access.config import (
     Config,
+    ConfigBlockList,
+    ConfigParser,
     FieldTableParser,
     FortranNMLParser,
     JSONParser,
@@ -49,8 +49,6 @@ from access.config import (
     NUOPCRunSeqParser,
     YAMLParser,
 )
-from access.config.config_dict import ConfigBlockList
-from access.config.tree_navigation import entry_nodes
 
 from .common_var import PRESERVED, REMOVED, _is_preserved_str, _is_removed_str
 from .utils import _plain, update_config_entries
@@ -511,7 +509,6 @@ def _typed(value):
     The value is made a builtin first: the YAML input is loaded round-trip, so a float in it is
     ruamel.yaml's `ScalarFloat`, which the parsed field table refuses, as a parsed `Config` does.
     """
-    value = _plain(value)
     if isinstance(value, str):
         for convert in (int, float):
             try:
@@ -525,19 +522,16 @@ def _methods_view(entry: Config) -> dict:
     """
     Return one `{"key", "value"[, "params"]}` per line in the order written.
     """
-    # The parsed mapping groups records by key. Recover their source order for positional edits.
-    store = entry._store
-    positions = {id(node): index for index, node in enumerate(entry_nodes(store.tree))}
-    methods = {}
-    for key, value in entry.items():
-        ref = store.refs[key]
-        if ref.collected:
-            for node, record in zip(ref.entry_nodes, value, strict=True):
-                params = {k: v for k, v in record.items() if k != "value"}
-                methods[positions[id(node)]] = {"key": key, "value": record["value"], "params": params}
-        else:
-            methods[positions[id(ref.entry_nodes[-1])]] = {"key": key, "value": _plain(value)}
-    return {"methods": [methods[index] for index in sorted(methods)]}
+    # The parsed mapping groups records by key: file_order gives their source order.
+    methods = []
+    for key, index in entry.file_order():
+        if index is None:
+            methods.append({"key": key, "value": _plain(entry[key])})
+            continue
+        record = entry[key][index]
+        params = {k: v for k, v in record.items() if k != "value"}
+        methods.append({"key": key, "value": record["value"], "params": params})
+    return {"methods": methods}
 
 
 def _methods_entry(methods: list) -> dict:
@@ -674,6 +668,11 @@ _FORMATS = (
 )
 
 
+def _new_parser(fmt: _Format):
+    """A parser for the format, which takes a value of another type where the old one was."""
+    return fmt.parser(type_changes="any") if issubclass(fmt.parser, ConfigParser) else fmt.parser()
+
+
 def _format_for(filename: str) -> _Format | None:
     return next((fmt for fmt in _FORMATS if fmt.matches(filename)), None)
 
@@ -695,7 +694,7 @@ class ConfigFileUpdater:
         Return the parser for a configuration file, or None if there is no parser for it.
         """
         fmt = _format_for(str(filename))
-        return None if fmt is None else fmt.parser()
+        return None if fmt is None else _new_parser(fmt)
 
     def update_params(self, param_dict: dict, target_file: str, state: dict | None = None) -> None:
         """
@@ -712,10 +711,10 @@ class ConfigFileUpdater:
             raise ValueError(f"No parser available for {filename}")
 
         path = self.directory / filename
-        original = path.read_bytes()
-        text = original.decode("utf-8")
         try:
-            config = fmt.parser().parse(text)
+            config = _new_parser(fmt).load(path)
+        except OSError:
+            raise
         except Exception as err:
             # the parser's message gives the line and the column, but not the file
             raise ValueError(
@@ -732,18 +731,4 @@ class ConfigFileUpdater:
                     _refuse_none(changes, change_path)
                 update_config_entries(base, changes, pop_key=True, path=change_path, state=state)
 
-        updated = str(config).encode("utf-8")
-        if updated == original:
-            return
-
-        # Write beside the destination so replacement stays atomic.
-        mode = S_IMODE(path.stat().st_mode)
-        tmp_file = NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False)
-        tmp_path = Path(tmp_file.name)
-        try:
-            with tmp_file:
-                tmp_file.write(updated)
-            tmp_path.chmod(mode)
-            tmp_path.replace(path)
-        finally:
-            tmp_path.unlink(missing_ok=True)
+        config.save(path)
