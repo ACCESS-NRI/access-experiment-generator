@@ -13,7 +13,6 @@ from collections.abc import Mapping, Sequence
 from .common_var import _is_removed_str, _is_preserved_str, _is_seq
 from copy import deepcopy
 from access.config import Config, ConfigList
-from ruamel.yaml.scalarbool import ScalarBoolean
 
 
 def _path_join(path: str, key: str) -> str:
@@ -119,20 +118,11 @@ class PositionalMergeError(ValueError):
 
 def _plain(value):
     """
-    Return `value` as the builtin Python types.
+    Return `value` with its mappings and sequences made plain dicts and lists, item by item.
 
-    The YAML input is loaded round-trip, so its values can be ruamel.yaml's subclasses of the builtin types
-    (e.g. `ScalarFloat` for any float, `ScalarBoolean`, an int, for an anchored bool), and a parsed `Config`
-    only accepts the builtin types themselves.
+    The scalars are left as they are: a parsed `Config` takes ruamel.yaml's subclasses of the builtin
+    types, such as `ScalarFloat`, as the builtins they stand for.
     """
-    if isinstance(value, (bool, ScalarBoolean)):
-        return bool(value)
-    if isinstance(value, int):
-        return int(value)
-    if isinstance(value, float):
-        return float(value)
-    if isinstance(value, str):
-        return str(value)
     if isinstance(value, Mapping):
         return {k: _plain(v) for k, v in value.items()}
     if _is_seq(value):
@@ -140,44 +130,23 @@ def _plain(value):
     return value
 
 
-def _is_int(x) -> bool:
-    return isinstance(x, int) and not isinstance(x, bool)
-
-
-def _match_number_type(value, current):
-    """
-    Write an int as a float where the file holds a float.
-
-    YAML has no notation forcing a whole number to be a float, so `DT: 1800` arrives as an int
-    even when the file says `DT = 1800.0`, and a parsed `Config` refuses to change a value's type.
-    """
-    if isinstance(value, list) and isinstance(current, list):
-        if current and all(isinstance(c, float) for c in current):
-            return [float(v) if _is_int(v) else v for v in value]
-        return value
-    if isinstance(current, float) and _is_int(value):
-        return float(value)
-    return value
-
-
 def _assign(base: dict, key, value, path: str) -> None:
     """
     Set `base[key] = value`, whichever parser `base` came from.
 
-    A `Config` from access-config-utils ties each entry to the text it was read from, so it keeps
-    the entry's type. A change of type cannot be written in place: the entry is removed and added
-    again instead, which moves it to the end of its block. Lists are edited in place.
-    If the parser cannot apply a list edit, keep its original assignments and report the error.
+    A `Config` from access-config-utils ties each entry to the text it was read from. The parsers
+    are made to take a change of type, which is written where the old value was. What they cannot
+    write there (e.g. a block for a scalar, or a scalar for a list written with a repeat count) is
+    removed and added again instead, which moves it to the end of its block. If the parser cannot
+    apply a list edit, keep its original assignments and report the error.
     """
     if not isinstance(base, Config):
         base[key] = value
         return
 
-    value = _plain(value)
     try:
         if key in base:
             current = base[key]
-            value = _match_number_type(value, current)
             try:
                 base[key] = value
                 return

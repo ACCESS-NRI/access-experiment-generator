@@ -1,8 +1,10 @@
+import errno
 import json
 import math
 from pathlib import Path
 from stat import S_IMODE
 from textwrap import dedent
+from unittest.mock import patch
 
 import pytest
 from access.config import (
@@ -342,6 +344,42 @@ def test_yaml_no_op_keeps_the_original_file(repo_dir):
     assert path.stat().st_ino == before.st_ino
 
 
+def test_symlinked_config_is_replaced_by_a_file_and_its_target_left_alone(repo_dir, tmp_path):
+    """
+    A configuration linked to a file outside the repository gets a file of its own, which the
+    branch commits, and the file it pointed to, which other experiments may use, is unchanged.
+    """
+    shared = tmp_path / "shared" / "config.yaml"
+    shared.parent.mkdir()
+    shared.write_text("jobname: test_repo\nqueue: normal\n")
+    path = repo_dir / "config.yaml"
+    path.symlink_to(shared)
+
+    ConfigFileUpdater(repo_dir).update_params({"queue": "express"}, "config.yaml")
+
+    assert not path.is_symlink()
+    assert path.read_text() == "jobname: test_repo\nqueue: express\n"
+    assert shared.read_text() == "jobname: test_repo\nqueue: normal\n"
+
+
+def test_config_that_cannot_be_replaced_whole_is_left_as_it_was(repo_dir):
+    """
+    Where no new file can be made beside it, the file is not written over in place, where a write that
+    fails would leave it cut short: the error is raised, and the file keeps its text.
+    """
+    path = _write(repo_dir, "config.yaml", "jobname: test_repo\nqueue: normal\n")
+    before = path.stat()
+
+    with (
+        patch("tempfile.mkstemp", side_effect=PermissionError(errno.EACCES, "Permission denied")),
+        pytest.raises(PermissionError),
+    ):
+        ConfigFileUpdater(repo_dir).update_params({"queue": "express"}, "config.yaml")
+
+    assert path.read_text() == "jobname: test_repo\nqueue: normal\n"
+    assert path.stat().st_ino == before.st_ino
+
+
 def test_yaml_jobname_warning(repo_dir):
     _write(repo_dir, "config.yaml", "jobname: existing_job_name\nqueue: normalsr\n")
 
@@ -405,7 +443,6 @@ def test_yaml_shorter_list_with_markers_keeps_the_tail(repo_dir):
     [
         ("v(3:4) = 1.0, 2.0", [1.0, 2.0, 3.0], "array qualifiers"),
         ("v = 3*1.0", [2.0, 1.0, 1.0], "repeat"),
-        ("v = 1, .true.", [True, 1], "type"),
         ("v = 'a', 'b'", ["REMOVE", "PRESERVE"], "at least two elements"),
     ],
 )
@@ -415,6 +452,30 @@ def test_namelist_refused_list_edit_keeps_the_original_assignments(repo_dir, ass
     with pytest.raises(ValueError, match=rf"ice_in\.grp\.v:.*{message}"):
         ConfigFileUpdater(repo_dir).update_params({"grp": {"v": change}}, "ice_in")
     assert path.read_text() == original
+
+
+def test_namelist_mixed_list_in_another_order_is_written_in_place(repo_dir):
+    """
+    A list of mixed types given its values in another order is written where it was, each value with
+    its own type. `[True, 1] == [1, True]` in Python, so the text and the types are what is compared.
+    """
+    path = _write(repo_dir, "ice_in", "&grp\n  v = 1, .true. ! keep this assignment\n/\n")
+
+    ConfigFileUpdater(repo_dir).update_params({"grp": {"v": [True, 1]}}, "ice_in")
+
+    assert path.read_text() == "&grp\n  v = .true., 1 ! keep this assignment\n/\n"
+    assert [type(value) for value in FortranNMLParser().parse(path.read_text())["grp"]["v"]] == [bool, int]
+
+
+def test_namelist_value_of_another_type_keeps_its_place_and_comment(repo_dir):
+    """
+    A value of another type, here a list for a single string, is written where the old one was.
+    """
+    path = _write(repo_dir, "input.nml", "&grp\n  fields_in = 'single'  ! the input field\n  other = 1\n/\n")
+
+    ConfigFileUpdater(repo_dir).update_params({"grp": {"fields_in": "'a,b', 'c'"}}, "input.nml")
+
+    assert path.read_text() == "&grp\n  fields_in = 'a,b', 'c'  ! the input field\n  other = 1\n/\n"
 
 
 def test_yaml_positional_removal_uses_the_same_baseline_on_rerun(repo_dir):
@@ -1404,7 +1465,7 @@ def test_values_from_the_yaml_input_are_written(repo_dir):
     updated = _update_field_table(repo_dir, params)
 
     assert FieldTableParser().parse(updated)["prog_tracers"]["ocean_mod"]["temp"]["min_tracer_limit"] == 0.5
-    assert '"profile_type", "fixed", "surface_value=1e-06" /' in updated
+    assert '"profile_type", "fixed", "surface_value=1.e-6" /' in updated
 
 
 @pytest.mark.parametrize(
