@@ -505,9 +505,6 @@ def prune_empty_field_table_config(config: dict) -> None:
 def _typed(value):
     """
     Return the number a string spells, as the field table parser reads one, or the value itself.
-
-    The value is made a builtin first: the YAML input is loaded round-trip, so a float in it is
-    ruamel.yaml's `ScalarFloat`, which the parsed field table refuses, as a parsed `Config` does.
     """
     if isinstance(value, str):
         for convert in (int, float):
@@ -732,5 +729,6 @@ class ConfigFileUpdater:
                 update_config_entries(base, changes, pop_key=True, path=change_path, state=state)
 
         # A configuration linked to a file outside the repository is replaced by a file of its
-        # own, so that the edit is committed with the branch and reaches no one else's file.
-        config.save(path, follow_symlinks=False)
+        # own, so that the edit is committed with the branch and reaches no one else's file, and a
+        # file that cannot be replaced whole is left as it is rather than written over in place.
+        config.save(path, follow_symlinks=False, atomic=True)

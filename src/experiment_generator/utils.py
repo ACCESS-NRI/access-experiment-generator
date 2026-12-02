@@ -118,21 +118,16 @@ class PositionalMergeError(ValueError):
 
 def _plain(value):
     """
-    Return `value` as the builtin Python types.
+    Return `value` with its mappings and sequences made plain dicts and lists, item by item.
 
-    The YAML input is loaded round-trip, so its values can be ruamel.yaml's subclasses of the builtin types
-    (e.g. `ScalarFloat` for any float, `ScalarBoolean`, an int, for an anchored bool), and a parsed `Config`
-    only accepts the builtin types themselves.
+    The scalars are left as they are: a parsed `Config` takes ruamel.yaml's subclasses of the builtin
+    types, such as `ScalarFloat`, as the builtins they stand for.
     """
     if isinstance(value, Mapping):
         return {k: _plain(v) for k, v in value.items()}
     if _is_seq(value):
         return [_plain(v) for v in value]
     return value
-
-
-def _is_int(x) -> bool:
-    return isinstance(x, int) and not isinstance(x, bool)
 
 
 def _assign(base: dict, key, value, path: str) -> None:
