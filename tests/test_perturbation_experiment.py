@@ -103,6 +103,23 @@ def test_broadcast_scalars_reach_format_specific_hooks(tmp_repo_dir, indata, fil
         assert expected in path.read_text()
 
 
+def test_per_branch_preserve_keeps_the_original_value(tmp_repo_dir, indata):
+    path = tmp_repo_dir / "config.yaml"
+    original = f"jobname: {tmp_repo_dir.name}\nqueue: normal\n"
+    perturbations = {"case": {"branches": ["first", "second"], "config.yaml": {"queue": ["express", "PRESERVE"]}}}
+    experiment = pert_exp.PerturbationExperiment(directory=tmp_repo_dir, indata=indata)
+    experiment.configfileupdater = ConfigFileUpdater(tmp_repo_dir)
+
+    first, second = experiment._collect_experiment_definitions(perturbations)
+    path.write_text(original)
+    experiment._apply_updates(first.file_params)
+    assert path.read_text() == original.replace("normal", "express")
+
+    path.write_text(original)
+    experiment._apply_updates(second.file_params)
+    assert path.read_text() == original
+
+
 def test_apply_updates_with_correct_updaters(tmp_repo_dir, patch_updaters, indata):
     config_file_recorder = patch_updaters
 
