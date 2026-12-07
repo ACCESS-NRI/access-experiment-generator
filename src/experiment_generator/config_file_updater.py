@@ -35,7 +35,9 @@ import os
 import re
 import warnings
 from collections.abc import Callable, Collection
+from copy import deepcopy
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from pathlib import Path
 
 from access.config import (
@@ -50,6 +52,12 @@ from access.config import (
     NUOPCRunSeqParser,
     YAMLParser,
 )
+from access.config.config_store import ConfigStore
+from access.config.entry_style import probe_entry_style
+from access.config.tree_edits import parse_entry_nodes, splice_entry_nodes
+from access.config.tree_navigation import AddParent, entries_of, entry_insertion_index, is_comment_line
+from access.config.tree_reader import entry_value, read_entries
+from lark import Tree
 from lark.exceptions import UnexpectedInput
 
 from .common_var import PRESERVED, REMOVED, _is_preserved_str, _is_removed_str, _LiteralString
@@ -557,62 +565,130 @@ def _typed(value):
     return value
 
 
-def _methods_view(entry: Config) -> dict:
-    """
-    Return one `{"key", "value"[, "params"]}` per line in the order written.
-    """
-    # The parsed mapping groups records by key: file_order gives their source order.
-    methods = []
-    for key, index in entry.file_order():
-        if index is None:
-            value = entry[key]
-            # Detach scalar lists from the parser before merging positional edits.
-            methods.append({"key": key, "value": list(value) if isinstance(value, list) else value})
-            continue
-        record = entry[key][index]
-        params = {k: v for k, v in record.items() if k != "value"}
-        methods.append({"key": key, "value": record["value"], "params": params})
-    return {"methods": methods}
+def _written_methods(entry: Config) -> list[tuple[Tree, dict]]:
+    """Read each physical row separately, including earlier assignments of a repeated key."""
+    store = entry._store
+    rows = []
+    for node in entries_of(store.tree):
+        ((key, ref),) = read_entries(Tree("block", [node]), store.ctx).items()
+        value = entry_value(ref)
+        if ref.collected:
+            record = value[0]
+            params = {k: v for k, v in record.items() if k != "value"}
+            rows.append((node, {"key": key, "value": record["value"], "params": params}))
+        else:
+            rows.append((node, {"key": key, "value": value}))
+    return rows
 
 
-def _methods_entry(methods: list) -> dict:
-    """
-    The methods of a field as the field table parser lays them out: a method with parameters is
-    one record of a list, any other is a value.
-    """
-    entry: dict = {}
+def _normalise_methods(methods: list) -> list[dict]:
+    """Coerce YAML values to field-table types and keep the methods in positional order."""
+    result = []
+    has_params = {}
     for method in methods:
         key, params = str(method["key"]).lower(), method.get("params") or {}
+        if has_params.setdefault(key, bool(params)) != bool(params):
+            raise ValueError(f"'{key}' is both a method with parameters and one without")
+        row = {"key": key, "value": _typed(method["value"])}
         if params:
-            record = {
-                "value": _typed(method["value"]),
-                **{k: _typed(v) for k, v in params.items()},
-            }
-            if not isinstance(entry.setdefault(key, []), list):
-                raise ValueError(f"'{key}' is both a method with parameters and one without")
-            entry[key].append(record)
+            row["params"] = {k: _typed(v) for k, v in params.items()}
+        result.append(row)
+    return result
+
+
+def _take_method(rows: list[tuple[Tree, dict]], method: dict, *, exact: bool) -> tuple[Tree, dict] | None:
+    for index, (_, original) in enumerate(rows):
+        if original["key"] == method["key"] and (not exact or original == method):
+            return rows.pop(index)
+    return None
+
+
+def _write_method(store: ConfigStore, method: dict, source: Tree | None) -> Tree:
+    """Edit or add a single row through the round-trip parser in a temporary block."""
+    tree = Tree("block", [deepcopy(source)] if source is not None else [])
+    AddParent().visit(tree)
+    row_store = ConfigStore(tree, store.ctx)
+    style = probe_entry_style(store.tree, store.ctx.reconstructor)
+    row_store.fallback_style = store.fallback_style if style.indent is None else style
+    row = Config(row_store)
+    key, value = method["key"], method["value"]
+    if "params" in method:
+        value = [{"value": value, **method["params"]}]
+    try:
+        row[key] = value
+    except (TypeError, ValueError):
+        if key not in row:
+            raise
+        # Gaining or losing parameters may require replacing a scalar with a record.
+        del row[key]
+        row[key] = value
+    return entries_of(tree)[0]
+
+
+def _sync_entry(block: Config, methods: list[dict]) -> None:
+    """Write the desired sequence and keep comments and unmodified rows in the source tree."""
+    existing = _written_methods(block)
+    if [method for _, method in existing] == methods:
+        return
+
+    remaining = existing.copy()
+    exact = [_take_method(remaining, method, exact=True) for method in methods]
+    original_nodes = [node for node, _ in existing]
+    updated_nodes = []
+    for method, match in zip(methods, exact, strict=True):
+        if match is not None:
+            node = match[0]
         else:
-            entry[key] = _typed(method["value"])
-    return entry
+            donor = _take_method(remaining, method, exact=False)
+            source = donor[0] if donor is not None else None
+            node = _write_method(block._store, method, source)
+        updated_nodes.append(node)
+
+    # A merged field can have several physical headers. Their original bodies own the rows.
+    owner, key = block._parent
+    bodies = [
+        child
+        for header in owner._store.refs[key].entry_nodes
+        for child in header.children
+        if isinstance(child, Tree) and child.data == "block"
+    ]
+    _replace_method_rows(block._store, bodies, original_nodes, updated_nodes)
 
 
-def _sync_entry(block: dict, entry: dict) -> None:
-    """
-    Make the methods of a field in the file those of `entry`, changing only what differs.
-    """
-    for key in [key for key in block if key not in entry]:
-        del block[key]
-    for key, value in entry.items():
-        if key in block:
-            if block[key] == value:
-                continue
-            try:
-                block[key] = value
-                continue
-            except (TypeError, ValueError):
-                # Write a changed type afresh when it cannot replace the existing method in place.
-                del block[key]
-        block[key] = value
+def _replace_method_rows(store: ConfigStore, bodies: list[Tree], original: list[Tree], updated: list[Tree]) -> None:
+    """Apply ordered edits at source row positions, including across repeated field headers."""
+    matcher = SequenceMatcher(None, [id(node) for node in original], [id(node) for node in updated], autojunk=False)
+    before = {}
+    replacements = {}
+    tail = []
+    for _, src_start, src_end, dst_start, dst_end in matcher.get_opcodes():
+        old, new = original[src_start:src_end], updated[dst_start:dst_end]
+        for index, node in enumerate(old):
+            replacements[id(node)] = new[index] if index < len(new) else None
+        if len(new) > len(old):
+            extra = new[len(old) :]
+            if src_end < len(original):
+                before[id(original[src_end])] = extra
+            else:
+                tail = extra
+
+    for body in bodies:
+        children = []
+        for child in body.children:
+            children.extend(before.get(id(child), ()))
+            replacement = replacements.get(id(child), child)
+            if replacement is not None:
+                children.append(replacement)
+        body.children.clear()
+        splice_entry_nodes(body, children, 0)
+        if body is bodies[-1]:
+            splice_entry_nodes(body, tail, entry_insertion_index(body))
+        if body.children and is_comment_line(body.children[-1]):
+            closer = body.parent.children[-1].children[0]
+            if closer.data == "inline_close":
+                # An inline slash needs its own line once a comment becomes the last row.
+                newline = parse_entry_nodes(store.ctx.lark, "block", str(closer.children[-1]))
+                splice_entry_nodes(body, newline, len(body.children))
 
 
 def _sync(config: dict, wanted: dict, spelling: dict) -> None:
@@ -630,21 +706,18 @@ def _sync(config: dict, wanted: dict, spelling: dict) -> None:
             # deleting the last entry of a model or a type takes the empty block with it
             del config[field_type][model][field]
 
-    for (field_type, model, field), entry in wanted.items():
-        if field_type in config and model in config[field_type] and field in config[field_type][model]:
-            _sync_entry(config[field_type][model][field], entry)
-            continue
-        names = spelling.get((field_type, model, field), (field_type, model, field))
-        # a header written for the first time, with whatever of its path the file lacks
-        node = config
-        for depth, name in enumerate(names):
-            if name not in node:
-                nested = entry
-                for inner in reversed(names[depth + 1 :]):
-                    nested = {inner: nested}
-                node[name] = nested
-                break
-            node = node[name]
+    for field_type, model, field in wanted:
+        key = (field_type, model, field)
+        type_name, model_name, field_name = spelling.get(key, key)
+        if field_type not in config:
+            config[type_name] = {model_name: {field_name: {}}}
+        elif model not in config[field_type]:
+            config[field_type][model_name] = {field_name: {}}
+        elif field not in config[field_type][model]:
+            config[field_type][model][field_name] = {}
+
+    for (field_type, model, field), methods in wanted.items():
+        _sync_entry(config[field_type][model][field], methods)
 
 
 def _apply_field_table(config: dict, params: dict, target_file: str, directory: Path, state: dict | None) -> None:
@@ -667,7 +740,8 @@ def _apply_field_table(config: dict, params: dict, target_file: str, directory: 
     for field_type, models in config.items():
         for model, fields in models.items():
             for field, entry in fields.items():
-                view.setdefault(field, {}).setdefault(model, {})[field_type] = _methods_view(entry)
+                methods = [method for _, method in _written_methods(entry)]
+                view.setdefault(field, {}).setdefault(model, {})[field_type] = {"methods": methods}
                 if not entry:
                     empty_headers.add((field, model, field_type))
 
@@ -675,7 +749,7 @@ def _apply_field_table(config: dict, params: dict, target_file: str, directory: 
     prune_empty_field_table_config(view, keep_empty=empty_headers)
 
     wanted = {
-        (field_type, model, field): _methods_entry(block["methods"])
+        (field_type, model, field): _normalise_methods(block["methods"])
         for field, models in view.items()
         for model, field_types in models.items()
         for field_type, block in field_types.items()
