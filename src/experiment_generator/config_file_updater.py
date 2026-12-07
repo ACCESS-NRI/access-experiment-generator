@@ -52,6 +52,7 @@ from access.config import (
     NUOPCRunSeqParser,
     YAMLParser,
 )
+from access.config.config_dict import _write_file
 from access.config.config_store import ConfigStore
 from access.config.entry_style import probe_entry_style
 from access.config.tree_edits import parse_entry_nodes, splice_entry_nodes
@@ -860,6 +861,7 @@ class ConfigFileUpdater:
             raise ValueError(
                 f"\n -- {filename}: {fmt.parser.__name__} cannot read this file, so it is not changed:\n{err}"
             ) from err
+        original = path.read_bytes()
 
         if fmt.apply is not None:
             _refuse_none(param_dict, filename)
@@ -885,10 +887,20 @@ class ConfigFileUpdater:
             except TypeError as err:
                 raise ValueError(f"\n -- {filename}: cannot save the positional baseline as JSON: {err}") from err
 
-        # A configuration linked to a file outside the repository is replaced by a file of its
-        # own, so that the edit is committed with the branch and reaches no one else's file, and a
-        # file that cannot be replaced whole is left as it is rather than written over in place.
-        config.save(path, follow_symlinks=False, atomic=True)
+        text = str(config)
+        if text.encode("utf-8") != original:
+            # An edit can give text that the parser does not read back, e.g. a deleted namelist
+            # assignment that joins two lines (access-config-utils#113). Refuse it, rather than leave
+            # a file that the model cannot read.
+            try:
+                _new_parser(fmt).parse(text)
+            except Exception as err:
+                raise ValueError(
+                    f"\n -- {filename}: the edited file would not read back, so it is not changed:\n{err}"
+                ) from err
+            # Use the same atomic writer as Config.save, with the text that actually passed validation.
+            # In particular, an edited symlink is replaced locally, without writing to the target.
+            _write_file(path, text, follow_symlinks=False, atomic=True)
         if saved_state is not None:
             saved_state.clear()
             saved_state.update(state)

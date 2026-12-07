@@ -17,7 +17,9 @@ classifiers = [
 ]
 
 dependencies = [
-  "access-config-utils>=0.7",
+  # config_file_updater.py edits field tables through internal modules of access-config-utils,
+  # which can change in any minor release: check a new one before raising the upper bound.
+  "access-config-utils>=0.7,<0.8",
   "ruamel.yaml >=0.18.5",
   "payu >=1.3.6"
 ]
