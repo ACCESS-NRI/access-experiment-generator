@@ -1210,6 +1210,30 @@ def test_runseq_block_of_one_line_is_refused(repo_dir):
 # --- field_table ---
 
 
+def test_field_table_updates_wombatlite_and_preserves_its_global_header(repo_dir):
+    original = (
+        "# WOMBATlite field table\n"
+        '"namelists","ocean_mod","generic_wombatlite/*global*"\n'
+        "/\n"
+        '"namelists","ocean_mod","generic_wombatlite"\n'
+        "no3_src_var_record = 1\n"
+        "/\n"
+    )
+    path = _write(repo_dir, "field_table", original)
+    updater = ConfigFileUpdater(repo_dir)
+    updater.update_params({}, "field_table")
+    assert path.read_text() == original
+
+    methods = [{"key": "no3_src_var_record", "value": 3}]
+    updates = {"generic_wombatlite": {"ocean_mod": {"namelists": {"methods": methods}}}}
+    updater.update_params(updates, "field_table")
+
+    assert path.read_text() == original.replace("no3_src_var_record = 1", "no3_src_var_record = 3")
+    fields = _read(repo_dir, "field_table")["namelists"]["ocean_mod"]
+    assert fields["generic_wombatlite/*global*"] == {}
+    assert fields["generic_wombatlite"]["no3_src_var_record"] == 3
+
+
 def test_field_table_adds_a_field_under_an_existing_type_and_model(repo_dir):
     original = '"prog_tracers","ocean_mod","temp"\n  restart_file = temp.nc\n/\n'
     path = _write(repo_dir, "field_table", original)

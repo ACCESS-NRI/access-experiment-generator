@@ -33,7 +33,7 @@ import math
 import os
 import re
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -489,9 +489,23 @@ def _apply_runseq(config: dict, params: dict, target_file: str, directory: Path,
 # --- field_table ---
 
 
-def prune_empty_field_table_config(config: dict) -> None:
+class _LegacyFieldTableParser(FieldTableParser):
+    """Read FMS tracer field names with a literal ``/*global*`` suffix."""
+
+    @property
+    def grammar(self) -> str:
+        return (
+            super().grammar
+            + r"""
+%extend key: GLOBAL_SELECTOR
+GLOBAL_SELECTOR: /[A-Za-z0-9_.\-\/\[\]]+\/\*global\*/i
+"""
+        )
+
+
+def prune_empty_field_table_config(config: dict, *, keep_empty: Collection[tuple[str, str, str]] = ()) -> None:
     """
-    In field_table semantics, an entry with no methods should be removed entirely.
+    Remove cleared entries, keeping headers that already had no methods in the file.
     """
     # config[field][model][field_type] = {"methods": [...]}
     for field in list(config.keys()):
@@ -502,8 +516,7 @@ def prune_empty_field_table_config(config: dict) -> None:
                 block = model_map[field_type]
                 methods = block.get("methods", None)
 
-                # treat missing methods as no entry
-                if not methods:
+                if not methods and (methods is None or (field, model, field_type) not in keep_empty):
                     del model_map[field_type]
 
             if not model_map:
@@ -631,13 +644,16 @@ def _apply_field_table(config: dict, params: dict, target_file: str, directory: 
                 changes.setdefault(names[0], {}).setdefault(names[1], {})[names[2]] = block
 
     view: dict = {}
+    empty_headers = set()
     for field_type, models in config.items():
         for model, fields in models.items():
             for field, entry in fields.items():
                 view.setdefault(field, {}).setdefault(model, {})[field_type] = _methods_view(entry)
+                if not entry:
+                    empty_headers.add((field, model, field_type))
 
     update_config_entries(view, changes, pop_key=True, path=target_file, state=state)
-    prune_empty_field_table_config(view)
+    prune_empty_field_table_config(view, keep_empty=empty_headers)
 
     wanted = {
         (field_type, model, field): _methods_entry(block["methods"])
@@ -673,7 +689,7 @@ _FORMATS = (
     _Format(lambda filename: filename == "MOM_input", MOM6InputParser, _prepare_mom_input),
     _Format(lambda filename: filename == "atmosphere/forcing.json", JSONParser, _prepare_forcing),
     _Format(lambda filename: filename == "nuopc.runseq", NUOPCRunSeqParser, apply=_apply_runseq),
-    _Format(lambda filename: filename.endswith("field_table"), FieldTableParser, apply=_apply_field_table),
+    _Format(lambda filename: filename.endswith("field_table"), _LegacyFieldTableParser, apply=_apply_field_table),
 )
 
 
