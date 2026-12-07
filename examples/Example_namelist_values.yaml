@@ -3,7 +3,7 @@
 # `accessom2.nml`, `ice/cice_in.nml`, `ice/input_ice.nml` and `ocean/input.nml`.
 # The values only show the syntax: they are not scientifically meaningful!
 #
-# A value can be written in either of two forms, which write the same text into the file:
+# A value can be written in either of two forms. The model reads the same values in both cases.
 # - plain YAML: a number, `true`/`false`, a string, or a list `[...]`;
 # - Fortran text, as in the namelist itself, in quotes: "0,0,86400", "'slenderX1'", ".true.".
 #   Where the file holds a string, the text is that string, with or without its quotes, and
@@ -36,7 +36,7 @@ Control_Experiment:
   # Each value below can also be written as the Fortran text after `or`, with the same result.
   accessom2.nml:
     date_manager_nml:
-      restart_period: [0, 0, 86400] # or "0,0,86400"           -> restart_period = 0, 0, 86400
+      restart_period: [0, 0, 86400] # or "0,0,86400" or "2*0, 86400," (repeat count and trailing comma)
   ice/cice_in.nml:
     domain_nml:
       processor_shape: slenderX1 # or "'slenderX1'"            -> processor_shape = 'slenderX1'
