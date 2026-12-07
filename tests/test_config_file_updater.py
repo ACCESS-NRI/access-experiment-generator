@@ -617,6 +617,7 @@ def test_namelist_fortran_text(repo_dir):
         ("0.0, 0.0, 0.0", '"2*1.0d-1, 3.0,"', [0.1, 0.1, 3.0]),
         ("0, 0, 0", '"1, 2, 3,"', [1, 2, 3]),
         ("0, 0, 0", '"2 3 4"', [2, 3, 4]),
+        ("'x', 'y', 'z'", "\"'ice' 'atm'\"", ["ice", "atm"]),
         ("'old'", "\"'REMOVE'\"", "REMOVE"),
         ("'old'", "\"'PRESERVE'\"", "PRESERVE"),
         ("'old', 'names', 'here'", "\"2*'REMOVE', 'PRESERVE',\"", ["REMOVE", "REMOVE", "PRESERVE"]),
@@ -666,6 +667,13 @@ def test_namelist_shorter_list_with_markers_keeps_the_tail(repo_dir):
         ("'a', 'b'", ["a", "b"]),
         ("'a,b', 'c'", ["a,b", "c"]),
         ("'it''s, mine', \"x\"", ["it's, mine", "x"]),
+        # blank-separated character constants are separate values, as in a namelist
+        ("'ice' 'atm'", ["ice", "atm"]),
+        ("'a'  \"b\"\t2*'c'", ["a", "b", "c", "c"]),
+        ("'it''s' 'x', 'y'", ["it's", "x", "y"]),
+        # a doubled quote or a blank inside one string does not split it
+        ("'a'' ''b'", "a' 'b"),
+        ("'a b'", "a b"),
         ("1, 2.5, 3d-2, .TRUE., .f.", [1, 2.5, 0.03, True, False]),
         (" 42 ", 42),
         (".false.", False),
@@ -690,6 +698,7 @@ def test_from_fortran_text(value, expected):
         (".true.", "square-ice", ".true."),
         ("a, b", "square-ice", "a, b"),
         ("'slenderX1'", "square-ice", "slenderX1"),
+        ("'ice' 'atm'", "ocn", ["ice", "atm"]),
         # a list of strings takes unquoted items as strings
         ("m, d, x", ["d", "m", "x"], ["m", "d", "x"]),
         ("'m,x', 1", ["d", "m"], ["m,x", "1"]),
