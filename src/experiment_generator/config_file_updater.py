@@ -51,7 +51,7 @@ from access.config import (
 )
 
 from .common_var import PRESERVED, REMOVED, _is_preserved_str, _is_removed_str, _LiteralString
-from .utils import _plain, update_config_entries
+from .utils import update_config_entries
 
 # A part of a parsed file, the changes to merge into it, and the path to report them under
 MergeTarget = tuple[dict, dict, str]
@@ -533,7 +533,9 @@ def _methods_view(entry: Config) -> dict:
     methods = []
     for key, index in entry.file_order():
         if index is None:
-            methods.append({"key": key, "value": _plain(entry[key])})
+            value = entry[key]
+            # Detach scalar lists from the parser before merging positional edits.
+            methods.append({"key": key, "value": list(value) if isinstance(value, list) else value})
             continue
         record = entry[key][index]
         params = {k: v for k, v in record.items() if k != "value"}

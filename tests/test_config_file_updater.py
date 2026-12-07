@@ -76,6 +76,17 @@ def test_update_params_unsupported_file_raises(repo_dir):
         ConfigFileUpdater(repo_dir).update_params({}, "other.json")
 
 
+def test_update_params_for_a_missing_file_reports_its_path(repo_dir):
+    filename = "missing.yaml"
+    path = repo_dir / filename
+
+    with pytest.raises(FileNotFoundError) as err:
+        ConfigFileUpdater(repo_dir).update_params({"queue": "express"}, filename)
+
+    assert err.value.filename == str(path)
+    assert not path.exists()
+
+
 def test_update_params_file_the_parser_cannot_read_is_named(repo_dir):
     """
     The parser's own message says where in the file it stopped, but not which file it was reading.
@@ -1465,6 +1476,26 @@ def test_a_value_of_another_type_is_written_anew(repo_dir):
 
     assert FieldTableParser().parse(updated)["prog_tracers"]["ocean_mod"]["temp"]["restart_file"] == 5
     assert "ocean_temp_salt.res.nc" not in updated
+
+
+@pytest.mark.parametrize(
+    ("before", "params", "after", "expected"),
+    [
+        ("", {"surface_value": 0.25}, ', "surface_value=0.25"', [{"value": "fixed", "surface_value": 0.25}]),
+        (', "surface_value=0.25"', REMOVED, "", "fixed"),
+    ],
+)
+def test_field_table_method_can_gain_or_lose_parameters(repo_dir, before, params, after, expected):
+    original = '"TRACER","atmos_mod","sphum"\n  "longname", "specific humidity"\n'
+    method = '  "profile_type", "fixed"'
+    first = original + method + before + " /\n"
+    methods = [PRESERVED, {"params": params}]
+    updates = {"sphum": {"atmos_mod": {"TRACER": {"methods": methods}}}}
+
+    updated = _update_field_table(repo_dir, updates, text=first)
+
+    assert updated == original + method + after + " /\n"
+    assert FieldTableParser().parse(updated)["tracer"]["atmos_mod"]["sphum"]["profile_type"] == expected
 
 
 def test_values_from_the_yaml_input_are_written(repo_dir):

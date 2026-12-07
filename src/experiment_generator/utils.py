@@ -116,20 +116,6 @@ class PositionalMergeError(ValueError):
     pass
 
 
-def _plain(value):
-    """
-    Return `value` with its mappings and sequences made plain dicts and lists, item by item.
-
-    The scalars are left as they are: a parsed `Config` takes ruamel.yaml's subclasses of the builtin
-    types, such as `ScalarFloat`, as the builtins they stand for.
-    """
-    if isinstance(value, Mapping):
-        return {k: _plain(v) for k, v in value.items()}
-    if _is_seq(value):
-        return [_plain(v) for v in value]
-    return value
-
-
 def _assign(base: dict, key, value, path: str) -> None:
     """
     Set `base[key] = value`, whichever parser `base` came from.
