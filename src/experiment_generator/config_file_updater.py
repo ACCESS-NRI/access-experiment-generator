@@ -885,9 +885,10 @@ class ConfigFileUpdater:
             except TypeError as err:
                 raise ValueError(f"\n -- {filename}: cannot save the positional baseline as JSON: {err}") from err
 
-        # A configuration linked to a file outside the repository is replaced by a file of its
-        # own, so that the edit is committed with the branch and reaches no one else's file, and a
-        # file that cannot be replaced whole is left as it is rather than written over in place.
+        # A configuration that is a symbolic link, to a file inside the repository or outside it, is
+        # replaced by a file of its own, so that the edit is committed with the branch and reaches no
+        # other file. access-config-utils 0.7 still refuses a link whose target the user cannot write.
+        # A file that cannot be replaced whole is left as it is rather than written over in place.
         config.save(path, follow_symlinks=False, atomic=True)
         if saved_state is not None:
             saved_state.clear()
