@@ -49,6 +49,7 @@ from access.config import (
     NUOPCRunSeqParser,
     YAMLParser,
 )
+from lark.exceptions import UnexpectedInput
 
 from .common_var import PRESERVED, REMOVED, _is_preserved_str, _is_removed_str, _LiteralString
 from .utils import update_config_entries
@@ -171,6 +172,23 @@ def _holds_strings(current) -> bool:
     return isinstance(current, str)
 
 
+def _parse_numeric_fortran_text(text: str):
+    """Use the namelist grammar for numeric forms such as blank-separated arrays."""
+    if any(delimiter in text for delimiter in "&$/="):
+        return text  # This is the right-hand side of one assignment.
+
+    try:
+        config = FortranNMLParser().parse(f"&values\n  value = {text}\n/\n")
+    except UnexpectedInput:
+        return text
+
+    value = config.get("values", {}).get("value", text)
+    numeric = (int, float)
+    if isinstance(value, list) and all(isinstance(item, numeric) for item in value):
+        return list(value)
+    return value if isinstance(value, numeric) else text
+
+
 def _from_fortran_text(value, current=None):
     """
     Convert a string written in Fortran syntax to the value(s) it stands for.
@@ -209,7 +227,7 @@ def _from_fortran_text(value, current=None):
     for count, item in repetitions:
         is_constant, constant = _fortran_constant(item, as_string)
         if not is_constant:
-            return value
+            return _parse_numeric_fortran_text(value)
         constants.extend([constant] * count)
     return constants[0] if len(constants) == 1 else constants
 

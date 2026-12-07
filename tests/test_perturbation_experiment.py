@@ -89,6 +89,36 @@ def test_collect_defs_warns_and_skips_block_without_branches(tmp_repo_dir, indat
             {"dynamics_nml": {"turning_angle": [90]}},
             "sinw = 1.0",
         ),
+        (
+            "input.nml",
+            "&grp\n  flag = .true.\n/\n",
+            {"grp": {"flag": [".false."]}},
+            "flag = .false.",
+        ),
+        (
+            "input.nml",
+            "&grp\n  flag = .true.\n/\n",
+            {"grp": {"flag": [".false.", ".false."]}},
+            "flag = .false.",
+        ),
+        (
+            "input.nml",
+            "&grp\n  restart_period = 1, 0, 0\n/\n",
+            {"grp": {"restart_period": ["0, 0, 86400"]}},
+            "restart_period = 0, 0, 86400",
+        ),
+        (
+            "input.nml",
+            "&grp\n  labels = 'on', 'off'\n/\n",
+            {"grp": {"labels": [[".false.", ".true."]]}},
+            "labels = '.false.', '.true.'",
+        ),
+        (
+            "input.nml",
+            "&grp\n  v = 1, 2, 3\n/\n",
+            {"grp": {"v": ["REMOVE"]}},
+            "v = 2, 3",
+        ),
     ],
 )
 def test_broadcast_scalars_reach_format_specific_hooks(tmp_repo_dir, indata, filename, original, params, expected):
