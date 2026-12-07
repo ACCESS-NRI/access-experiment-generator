@@ -558,6 +558,9 @@ def test_namelist_fortran_text(repo_dir):
         ("1, 1, 1", "3*2", [2, 2, 2]),
         ("0.0, 0.0, 0.0", '"2*1.0d-1, 3.0,"', [0.1, 0.1, 3.0]),
         ("0, 0, 0", '"1, 2, 3,"', [1, 2, 3]),
+        ("'old'", "\"'REMOVE'\"", "REMOVE"),
+        ("'old'", "\"'PRESERVE'\"", "PRESERVE"),
+        ("'old', 'names', 'here'", "\"2*'REMOVE', 'PRESERVE',\"", ["REMOVE", "REMOVE", "PRESERVE"]),
     ],
 )
 def test_namelist_legacy_fortran_text_from_yaml(repo_dir, before, yaml_value, expected):

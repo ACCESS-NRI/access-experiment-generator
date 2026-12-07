@@ -50,7 +50,7 @@ from access.config import (
     YAMLParser,
 )
 
-from .common_var import PRESERVED, REMOVED, _is_preserved_str, _is_removed_str
+from .common_var import PRESERVED, REMOVED, _is_preserved_str, _is_removed_str, _LiteralString
 from .utils import _plain, update_config_entries
 
 # A part of a parsed file, the changes to merge into it, and the path to report them under
@@ -128,9 +128,9 @@ def _fortran_constant(text: str, as_string: bool = False) -> tuple[bool, object]
     text = text.strip()
     match = _FORTRAN_STRING.fullmatch(text)
     if match:
-        if match.group(1) is not None:
-            return True, match.group(1).replace("''", "'")
-        return True, match.group(2).replace('""', '"')
+        single, double = match.groups()
+        quoted = single.replace("''", "'") if single is not None else double.replace('""', '"')
+        return True, _LiteralString(quoted)
     if as_string:
         return True, text
     if text.lower() in _FORTRAN_LOGICALS:
@@ -179,7 +179,7 @@ def _from_fortran_text(value, current=None):
     text itself, e.g. `fields_in: "'u_flux', 'v_flux'"`, `processor_shape: "'slenderX1'"` or
     `flag: .true.` (which YAML reads as a string). A string that is a Fortran constant, or a
     comma-separated list of them, is converted. Repeat counts are expanded and a trailing comma
-    terminates the list.
+    terminates the list. Explicitly quoted strings keep their literal meaning through the merge.
 
     `current`, the value in the file, tells a string from a number: where the file holds a string,
     unquoted text is that string (e.g. `001`), and where it holds a list of strings, unquoted items are
