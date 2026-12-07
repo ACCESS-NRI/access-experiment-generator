@@ -114,6 +114,7 @@ _FORTRAN_STRING = re.compile(r"""'((?:[^']|'')*)'|"((?:[^"]|"")*)\"""")
 _FORTRAN_INTEGER = re.compile(r"[+-]?\d+")
 _FORTRAN_REAL = re.compile(r"[+-]?(?:\d+\.\d*|\.\d+|\d+)(?:[eEdD][+-]?\d+)?")
 _FORTRAN_LOGICALS = {".true.": True, ".t.": True, ".false.": False, ".f.": False}
+_FORTRAN_REPEAT = re.compile(r"(0*[1-9][0-9]*)\*(.+)", re.DOTALL)
 
 
 def _fortran_constant(text: str, as_string: bool = False) -> tuple[bool, object]:
@@ -177,7 +178,8 @@ def _from_fortran_text(value, current=None):
     Namelist values used to be written into the file as given, so the YAML input could hold the Fortran
     text itself, e.g. `fields_in: "'u_flux', 'v_flux'"`, `processor_shape: "'slenderX1'"` or
     `flag: .true.` (which YAML reads as a string). A string that is a Fortran constant, or a
-    comma-separated list of them, is converted. A trailing comma terminates the list.
+    comma-separated list of them, is converted. Repeat counts are expanded and a trailing comma
+    terminates the list.
 
     `current`, the value in the file, tells a string from a number: where the file holds a string,
     unquoted text is that string (e.g. `001`), and where it holds a list of strings, unquoted items are
@@ -190,16 +192,25 @@ def _from_fortran_text(value, current=None):
     if len(items) > 1 and not items[-1].strip():
         items.pop()
 
-    if isinstance(current, str) and not all(_FORTRAN_STRING.fullmatch(item.strip()) for item in items):
+    repetitions = []
+    for item in items:
+        item = item.strip()
+        repeat = _FORTRAN_REPEAT.fullmatch(item)
+        if repeat and (not as_string or _FORTRAN_STRING.fullmatch(repeat[2].strip())):
+            repetitions.append((int(repeat[1]), repeat[2].strip()))
+        else:
+            repetitions.append((1, item))
+
+    if isinstance(current, str) and not all(_FORTRAN_STRING.fullmatch(item) for _, item in repetitions):
         # A character scalar may contain bare commas. Only an explicitly quoted list replaces it.
         return _fortran_constant(value, as_string=True)[1]
 
     constants = []
-    for item in items:
+    for count, item in repetitions:
         is_constant, constant = _fortran_constant(item, as_string)
         if not is_constant:
             return value
-        constants.append(constant)
+        constants.extend([constant] * count)
     return constants[0] if len(constants) == 1 else constants
 
 

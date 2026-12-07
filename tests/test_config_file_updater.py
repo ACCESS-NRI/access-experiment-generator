@@ -554,6 +554,9 @@ def test_namelist_fortran_text(repo_dir):
 @pytest.mark.parametrize(
     ("before", "yaml_value", "expected"),
     [
+        ("1, 1, 1", '"3*2"', [2, 2, 2]),
+        ("1, 1, 1", "3*2", [2, 2, 2]),
+        ("0.0, 0.0, 0.0", '"2*1.0d-1, 3.0,"', [0.1, 0.1, 3.0]),
         ("0, 0, 0", '"1, 2, 3,"', [1, 2, 3]),
     ],
 )
