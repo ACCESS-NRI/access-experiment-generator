@@ -125,6 +125,9 @@ _FORTRAN_INTEGER = re.compile(r"[+-]?\d+")
 _FORTRAN_REAL = re.compile(r"[+-]?(?:\d+\.\d*|\.\d+|\d+)(?:[eEdD][+-]?\d+)?")
 _FORTRAN_LOGICALS = {".true.": True, ".t.": True, ".false.": False, ".f.": False}
 _FORTRAN_REPEAT = re.compile(r"(0*[1-9][0-9]*)\*(.+)", re.DOTALL)
+# A quoted character constant, with an optional repeat count, as a separate value in a list
+_FORTRAN_QUOTED_ITEM = re.compile(r"""(?:0*[1-9][0-9]*\*)?(?:'(?:[^']|'')*'|"(?:[^"]|"")*")""")
+_FORTRAN_BLANK_SEPARATED = re.compile(rf"\s*{_FORTRAN_QUOTED_ITEM.pattern}(?:\s+{_FORTRAN_QUOTED_ITEM.pattern})+\s*")
 
 
 def _fortran_constant(text: str, as_string: bool = False) -> tuple[bool, object]:
@@ -172,6 +175,18 @@ def _split_fortran_list(text: str) -> list[str]:
     return [*items, item]
 
 
+def _split_blank_separated(item: str) -> list[str]:
+    """
+    Split quoted character constants that are separated by blanks, e.g. `'ice' 'atm'`.
+
+    Fortran list-directed input separates values by blanks as well as by commas. A quote inside a
+    string is doubled, so a single constant such as `'a'' ''b'` is never split.
+    """
+    if _FORTRAN_BLANK_SEPARATED.fullmatch(item):
+        return _FORTRAN_QUOTED_ITEM.findall(item)
+    return [item]
+
+
 def _holds_strings(current) -> bool:
     """
     Whether the value in the file is a string, or a list of strings.
@@ -205,7 +220,8 @@ def _from_fortran_text(value, current=None):
     Namelist values used to be written into the file as given, so the YAML input could hold the Fortran
     text itself, e.g. `fields_in: "'u_flux', 'v_flux'"`, `processor_shape: "'slenderX1'"` or
     `flag: .true.` (which YAML reads as a string). A string that is a Fortran constant, or a
-    comma-separated list of them, is converted. Repeat counts are expanded and a trailing comma
+    comma-separated list of them, is converted. Quoted strings can also be separated by blanks
+    (e.g. `'ice' 'atm'`), as in the namelist itself. Repeat counts are expanded and a trailing comma
     terminates the list. Explicitly quoted strings keep their literal meaning through the merge.
 
     `current`, the value in the file, tells a string from a number: where the file holds a string,
@@ -218,6 +234,7 @@ def _from_fortran_text(value, current=None):
     items = _split_fortran_list(value)
     if len(items) > 1 and not items[-1].strip():
         items.pop()
+    items = [part for item in items for part in _split_blank_separated(item)]
 
     repetitions = []
     for item in items:
