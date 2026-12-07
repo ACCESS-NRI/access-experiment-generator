@@ -18,6 +18,7 @@ from access.config import (
 )
 
 from experiment_generator.common_var import PRESERVED, REMOVED
+from experiment_generator.state_store import RemoveStateStore
 from experiment_generator.config_file_updater import (
     ConfigFileUpdater,
     _from_fortran_text,
@@ -539,6 +540,52 @@ def test_namelist_keys_are_case_insensitive(repo_dir):
     _write(repo_dir, "ice_in", "&SETUP_NML\n  Diagfreq = 24\n/\n")
     ConfigFileUpdater(repo_dir).update_params({"setup_nml": {"diagfreq": 48}}, "ice_in")
     assert (repo_dir / "ice_in").read_text() == "&SETUP_NML\n  Diagfreq = 48\n/\n"
+
+
+def test_namelist_positional_remove_can_rerun_with_different_key_case(repo_dir):
+    filename = "Input.nml"
+    _write(repo_dir, filename, "&grp\n  v = 1, 2, 3, 4\n/\n")
+    store = RemoveStateStore(repo_dir)
+    updater = ConfigFileUpdater(repo_dir)
+
+    for group, key in (("grp", "v"), ("GRP", "V")):
+        state = store.load_state("perturb")
+        updater.update_params({group: {key: [REMOVED, PRESERVED]}}, filename, state=state)
+        store.save_state("perturb", state)
+        assert _read(repo_dir, filename)["grp"]["v"] == [2, 3, 4]
+
+    assert store.load_state("perturb") == {"Input.nml.grp.v::BASE": [1, 2, 3, 4]}
+
+
+def test_namelist_positional_remove_uses_oldest_saved_case_alias(repo_dir):
+    _write(repo_dir, "Input.nml", "&grp\n  v = 3, 4\n/\n")
+    store = RemoveStateStore(repo_dir)
+    other = {"input.nml.GRP.V::BASE": [9, 8], "config.yaml.Files::BASE": ["a.nc"]}
+    store.save_state("perturb", {"Input.nml.GrP.V::BASE": [1, 2, 3, 4], "Input.nml.grp.v::BASE": [2, 3, 4], **other})
+
+    state = store.load_state("perturb")
+    ConfigFileUpdater(repo_dir).update_params({"GRP": {"V": [REMOVED, PRESERVED]}}, "Input.nml", state=state)
+    store.save_state("perturb", state)
+
+    assert _read(repo_dir, "Input.nml")["grp"]["v"] == [2, 3, 4]
+    assert store.load_state("perturb") == {"Input.nml.grp.v::BASE": [1, 2, 3, 4], **other}
+
+
+def test_namelist_baseline_save_failure_leaves_file_and_state_intact(repo_dir):
+    filename = "input.nml"
+    original = "&grp\n  v = 1, 2, 3, 4\n/\n"
+    path = _write(repo_dir, filename, original)
+    baseline = {"input.nml.GRP.V::BASE": [1, 2, 3, 4]}
+    state = baseline.copy()
+
+    with (
+        patch("experiment_generator.config_file_updater.json.dumps", side_effect=TypeError("unsupported value")),
+        pytest.raises(ValueError, match="input.nml: cannot save the positional baseline as JSON"),
+    ):
+        ConfigFileUpdater(repo_dir).update_params({"grp": {"v": [REMOVED, PRESERVED]}}, filename, state=state)
+
+    assert path.read_text() == original
+    assert state == baseline
 
 
 def test_namelist_repeated_group_raises(repo_dir):

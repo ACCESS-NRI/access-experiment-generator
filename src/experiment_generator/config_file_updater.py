@@ -29,6 +29,7 @@ A value of ~ (None) is only written to YAML files, as a null value. Every other 
 format has its own idea of a key with no value, and REMOVE and PRESERVE say what is meant instead.
 """
 
+import json
 import math
 import os
 import re
@@ -753,6 +754,11 @@ class ConfigFileUpdater:
         if fmt is None:
             raise ValueError(f"No parser available for {filename}")
 
+        is_namelist = fmt.parser is FortranNMLParser
+        saved_state = state if is_namelist else None
+        if saved_state is not None:
+            state = saved_state.copy()
+
         path = self.directory / filename
         try:
             config = _new_parser(fmt).load(path)
@@ -768,13 +774,30 @@ class ConfigFileUpdater:
             _refuse_none(param_dict, filename)
             fmt.apply(config, param_dict, filename, self.directory, state)
         else:
+            case_insensitive_state_prefix = f"{filename}." if is_namelist else None
             for base, changes, change_path in fmt.prepare(config, param_dict, filename, self.directory):
                 # the changes as they will be written, e.g. without the perturbations marked REMOVE
                 if not fmt.accepts_none:
                     _refuse_none(changes, change_path)
-                update_config_entries(base, changes, pop_key=True, path=change_path, state=state)
+                update_config_entries(
+                    base,
+                    changes,
+                    pop_key=True,
+                    path=change_path,
+                    state=state,
+                    case_insensitive_state_prefix=case_insensitive_state_prefix,
+                )
+
+        if saved_state is not None:
+            try:
+                json.dumps(state)
+            except TypeError as err:
+                raise ValueError(f"\n -- {filename}: cannot save the positional baseline as JSON: {err}") from err
 
         # A configuration linked to a file outside the repository is replaced by a file of its
         # own, so that the edit is committed with the branch and reaches no one else's file, and a
         # file that cannot be replaced whole is left as it is rather than written over in place.
         config.save(path, follow_symlinks=False, atomic=True)
+        if saved_state is not None:
+            saved_state.clear()
+            saved_state.update(state)
