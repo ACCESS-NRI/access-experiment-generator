@@ -177,7 +177,7 @@ def _from_fortran_text(value, current=None):
     Namelist values used to be written into the file as given, so the YAML input could hold the Fortran
     text itself, e.g. `fields_in: "'u_flux', 'v_flux'"`, `processor_shape: "'slenderX1'"` or
     `flag: .true.` (which YAML reads as a string). A string that is a Fortran constant, or a
-    comma-separated list of them, is converted; anything else is left as the string it is.
+    comma-separated list of them, is converted. A trailing comma terminates the list.
 
     `current`, the value in the file, tells a string from a number: where the file holds a string,
     unquoted text is that string (e.g. `001`), and where it holds a list of strings, unquoted items are
@@ -186,22 +186,21 @@ def _from_fortran_text(value, current=None):
     if not isinstance(value, str):
         return value
     as_string = _holds_strings(current)
-    # A quoted scalar may itself contain commas.
-    if _FORTRAN_STRING.fullmatch(value.strip()):
-        return _fortran_constant(value)[1]
-
     items = _split_fortran_list(value)
-    if len(items) == 1:
-        is_constant, constant = _fortran_constant(value, as_string)
-        return constant if is_constant else value
+    if len(items) > 1 and not items[-1].strip():
+        items.pop()
+
     if isinstance(current, str) and not all(_FORTRAN_STRING.fullmatch(item.strip()) for item in items):
         # A character scalar may contain bare commas. Only an explicitly quoted list replaces it.
         return _fortran_constant(value, as_string=True)[1]
 
-    constants = [_fortran_constant(item, as_string) for item in items]
-    if not all(is_constant for is_constant, _ in constants):
-        return value
-    return [constant for _, constant in constants]
+    constants = []
+    for item in items:
+        is_constant, constant = _fortran_constant(item, as_string)
+        if not is_constant:
+            return value
+        constants.append(constant)
+    return constants[0] if len(constants) == 1 else constants
 
 
 def _turning_angle_changes(config: dict, turning_angle) -> dict:

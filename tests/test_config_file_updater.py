@@ -551,6 +551,21 @@ def test_namelist_fortran_text(repo_dir):
     )
 
 
+@pytest.mark.parametrize(
+    ("before", "yaml_value", "expected"),
+    [
+        ("0, 0, 0", '"1, 2, 3,"', [1, 2, 3]),
+    ],
+)
+def test_namelist_legacy_fortran_text_from_yaml(repo_dir, before, yaml_value, expected):
+    _write(repo_dir, "input.nml", f"&grp\n  v = {before}\n/\n")
+    params = YAMLParser().parse(f"grp:\n  v: {yaml_value}\n")
+
+    ConfigFileUpdater(repo_dir).update_params(params, "input.nml")
+
+    assert _read(repo_dir, "input.nml")["grp"].get("v") == expected
+
+
 @pytest.mark.parametrize("fields_in", ["'u_flux', 'v_flux'", ["u_flux", "v_flux"]])
 def test_namelist_shorter_list_replaces_the_old_one(repo_dir, fields_in):
     """
