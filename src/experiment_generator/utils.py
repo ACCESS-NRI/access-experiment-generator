@@ -158,8 +158,36 @@ def _is_plain_item(x) -> bool:
     return True
 
 
+def _positional_baseline_key(path: str, state: dict, case_insensitive_prefix: str | None) -> str:
+    """Reuse the first saved baseline for equivalent namelist names within the same file."""
+    if case_insensitive_prefix is None:
+        return f"{path}::BASE"
+
+    prefix = case_insensitive_prefix
+    relative_path = path.removeprefix(prefix).casefold()
+    key = f"{prefix}{relative_path}::BASE"
+    aliases = [
+        saved
+        for saved in state
+        if saved.startswith(prefix) and saved[len(prefix) :].casefold() == f"{relative_path}::base"
+    ]
+    if aliases:
+        # JSON retains insertion order, so the first alias is the baseline before any extra removals.
+        state[key] = state[aliases[0]]
+        for alias in aliases:
+            if alias != key:
+                del state[alias]
+    return key
+
+
 def _merge_lists_positional(
-    base_list: list, change_list: list, *, path: str, state: dict | None, pop_key: bool
+    base_list: list,
+    change_list: list,
+    *,
+    path: str,
+    state: dict | None,
+    pop_key: bool,
+    case_insensitive_state_prefix: str | None = None,
 ) -> list | None:
     """
     Merge two lists.
@@ -189,7 +217,7 @@ def _merge_lists_positional(
     if state is None:
         state = {}
 
-    base_key = f"{path}::BASE"
+    base_key = _positional_baseline_key(path, state, case_insensitive_state_prefix)
     if base_key not in state:
         # deepcopy to avoid later mutations affecting the snapshot
         state[base_key] = deepcopy(base_list)
@@ -251,7 +279,14 @@ def _merge_lists_positional(
         # If both sides exist and are mappings, recursively merge
         if have_base and isinstance(base0[i], Mapping) and isinstance(c, Mapping):
             merged = deepcopy(base0[i])
-            update_config_entries(merged, c, pop_key=pop_key, path=_path_join(path, f"[{i}]"), state=state)
+            update_config_entries(
+                merged,
+                c,
+                pop_key=pop_key,
+                path=_path_join(path, f"[{i}]"),
+                state=state,
+                case_insensitive_state_prefix=case_insensitive_state_prefix,
+            )
             if not merged and pop_key:
                 continue
             out.append(merged)
@@ -260,7 +295,14 @@ def _merge_lists_positional(
         # If both sides exist and are lists, recursively merge lists
         if have_base and isinstance(base0[i], list) and isinstance(c, list):
             out.append(
-                _merge_lists_positional(base0[i], c, path=_path_join(path, f"[{i}]"), state=state, pop_key=pop_key)
+                _merge_lists_positional(
+                    base0[i],
+                    c,
+                    path=_path_join(path, f"[{i}]"),
+                    state=state,
+                    pop_key=pop_key,
+                    case_insensitive_state_prefix=case_insensitive_state_prefix,
+                )
             )
             continue
 
@@ -279,7 +321,13 @@ def _merge_lists_positional(
 
 
 def update_config_entries(
-    base: dict, change: dict, path: str = "", state: dict | None = None, pop_key: bool = True
+    base: dict,
+    change: dict,
+    path: str = "",
+    state: dict | None = None,
+    pop_key: bool = True,
+    *,
+    case_insensitive_state_prefix: str | None = None,
 ) -> None:
     """
     Recursively update or remove entries in a nested dictionary in place.
@@ -306,6 +354,8 @@ def update_config_entries(
         support state store for
             - remembering positional REMOVE markers across runs,
             - preserving existing formatting by in-place list updates.
+        A namelist filename prefix keeps the filename exact and makes its group and variable names
+        case-insensitive in positional state.
     """
     if state is None:
         state = {}
@@ -324,7 +374,14 @@ def update_config_entries(
         key_path = _path_join(path, str(k))
 
         if isinstance(v, Mapping) and isinstance(base.get(k), Mapping):
-            update_config_entries(base[k], v, path=key_path, state=state, pop_key=pop_key)
+            update_config_entries(
+                base[k],
+                v,
+                path=key_path,
+                state=state,
+                pop_key=pop_key,
+                case_insensitive_state_prefix=case_insensitive_state_prefix,
+            )
             if pop_key and isinstance(base[k], Mapping) and not base[k]:
                 base.pop(k, None)
             continue
@@ -333,7 +390,14 @@ def update_config_entries(
             base_list = base[k]
             # The merge needs a plain list it can rebuild without changing the parsed entry.
             plain_list = list(base_list) if isinstance(base_list, ConfigList) else base_list
-            merged = _merge_lists_positional(plain_list, v, path=key_path, state=state, pop_key=pop_key)
+            merged = _merge_lists_positional(
+                plain_list,
+                v,
+                path=key_path,
+                state=state,
+                pop_key=pop_key,
+                case_insensitive_state_prefix=case_insensitive_state_prefix,
+            )
             # if merge returned None -> delete key
             if merged is None or (pop_key and isinstance(merged, list) and len(merged) == 0):
                 base.pop(k, None)
