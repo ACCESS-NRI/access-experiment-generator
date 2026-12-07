@@ -1313,6 +1313,100 @@ def test_field_table_positional_updates_follow_interleaved_methods(repo_dir):
     assert path.read_text() == original.replace("old.nc", "new.nc")
 
 
+def test_field_table_removing_first_record_keeps_interleaved_method_in_place(repo_dir):
+    original = (
+        '"prog_tracers","ocean_mod","temp"\n'
+        '  "rayleigh", "A", "itable=1"\n'
+        "# the restart file stays before the surviving record\n"
+        "  restart_file = old.nc\n"
+        '  "rayleigh", "B", "itable=2" /\n'
+    )
+    methods = [REMOVED, PRESERVED, {"value": "C"}]
+    update = {"temp": {"ocean_mod": {"prog_tracers": {"methods": methods}}}}
+
+    updated = _update_field_table(repo_dir, update, text=original)
+
+    assert updated == original.replace('  "rayleigh", "A", "itable=1"\n', "").replace('"B"', '"C"')
+
+
+def test_field_table_can_reorder_interleaved_methods(repo_dir):
+    header = '"prog_tracers","ocean_mod","temp"\n'
+    first = '  "rayleigh", "A", "itable=1"\n'
+    second = '  "rayleigh", "B", "itable=2"\n'
+    restart = "  restart_file = old.nc\n"
+    methods = [
+        {"key": "rayleigh", "value": "B", "params": {"itable": 2}},
+        {"key": "rayleigh", "value": "A", "params": {"itable": 1}},
+        {"key": "restart_file", "value": "old.nc", "params": REMOVED},
+    ]
+    update = {"temp": {"ocean_mod": {"prog_tracers": {"methods": methods}}}}
+
+    updated = _update_field_table(repo_dir, update, text=header + first + restart + second + "/\n")
+
+    assert updated == header + second + first + restart + "/\n"
+
+
+@pytest.mark.parametrize("closer", [" /\n", "\n/\n"])
+def test_field_table_keeps_a_trailing_comment_when_removing_the_last_method(repo_dir, closer):
+    prefix = '"prog_tracers","ocean_mod","temp"\n  limit = 1\n# keep this comment\n'
+    methods = [PRESERVED, REMOVED]
+    update = {"temp": {"ocean_mod": {"prog_tracers": {"methods": methods}}}}
+
+    updated = _update_field_table(repo_dir, update, text=prefix + "  runoff = 2" + closer)
+
+    assert updated == prefix + closer.lstrip("\n")
+    assert _read(repo_dir, "field_table")["prog_tracers"]["ocean_mod"]["temp"] == {"limit": 1}
+
+
+def test_field_table_updates_the_first_of_two_scalar_methods_with_the_same_key(repo_dir):
+    original = '"prog_tracers","ocean_mod","temp"\n  limit = 1\n  restart_file = old.nc\n  limit = 2\n/\n'
+    methods = [{"value": 5}]
+    update = {"temp": {"ocean_mod": {"prog_tracers": {"methods": methods}}}}
+
+    assert _update_field_table(repo_dir, update, text=original) == original.replace("limit = 1", "limit = 5")
+
+
+def test_field_table_adds_repeated_scalar_methods_in_the_requested_order(repo_dir):
+    original = '"prog_tracers","ocean_mod","temp"\n  restart_file = temp.nc\n/\n'
+    methods = [
+        {"key": "limit", "value": 1},
+        {"key": "restart_file", "value": "salt.nc"},
+        {"key": "limit", "value": 2},
+    ]
+    update = {"salt": {"ocean_mod": {"prog_tracers": {"methods": methods}}}}
+
+    updated = _update_field_table(repo_dir, update, text=original)
+
+    new_entry = '"prog_tracers","ocean_mod","salt"\n  limit = 1\n  restart_file = salt.nc\n  limit = 2\n/\n'
+    assert updated == original + new_entry
+
+
+def test_field_table_repeated_headers_keep_scalar_rows_across_a_rerun(repo_dir):
+    header = '"prog_tracers","ocean_mod","temp"\n'
+    original = header + "  limit = 1\n/\n" + header + "  limit = 2 /\n"
+    path = _write(repo_dir, "field_table", original)
+    methods = [REMOVED, PRESERVED, {"key": "limit", "value": 3}]
+    update = {"temp": {"ocean_mod": {"prog_tracers": {"methods": methods}}}}
+    updater = ConfigFileUpdater(repo_dir)
+    state = {}
+
+    for _ in range(2):
+        updater.update_params(update, "field_table", state)
+        assert path.read_text() == header + "/\n" + header + "  limit = 2\n  limit = 3 /\n"
+
+
+def test_field_table_unwritable_new_method_leaves_file_intact(repo_dir):
+    original = '"prog_tracers","ocean_mod","temp"\n  restart_file = temp.nc /\n'
+    path = _write(repo_dir, "field_table", original)
+    methods = [PRESERVED, {"key": "thresholds", "value": [1]}]
+    update = {"temp": {"ocean_mod": {"prog_tracers": {"methods": methods}}}}
+
+    with pytest.raises(ValueError, match="A new list needs at least two elements"):
+        ConfigFileUpdater(repo_dir).update_params(update, "field_table")
+
+    assert path.read_text() == original
+
+
 def test_field_table_keeps_unrelated_scalar_list_methods(repo_dir):
     original = '"prog_tracers","ocean_mod","temp"\n  thresholds = 1, 2\n  restart_file = old.nc\n/\n'
     path = _write(repo_dir, "field_table", original)
