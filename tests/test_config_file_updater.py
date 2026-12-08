@@ -19,6 +19,7 @@ from access.config import (
 
 from experiment_generator.common_var import PRESERVED, REMOVED
 from experiment_generator.state_store import RemoveStateStore
+from experiment_generator import config_file_updater
 from experiment_generator.config_file_updater import (
     ConfigFileUpdater,
     _from_fortran_text,
@@ -99,6 +100,63 @@ def test_update_params_file_the_parser_cannot_read_is_named(repo_dir):
 
     assert str(err.value.__cause__) in str(err.value)
     assert path.read_text() == "&grp\n  a = 1\n"
+
+
+def _parsers_failing_on_read_back(calls: list):
+    """A stand-in for `_new_parser`: the parser that reads the file works, the one that reads the result fails."""
+    real = config_file_updater._new_parser
+
+    class _Unreadable:
+        def parse(self, text):
+            raise ValueError("Unexpected character")
+
+    def new_parser(fmt):
+        calls.append(fmt)
+        return real(fmt) if len(calls) == 1 else _Unreadable()
+
+    return new_parser
+
+
+def test_update_params_refuses_an_edit_that_does_not_read_back(repo_dir):
+    """
+    The edited text is parsed before it is written, and a file it would not read back from is left alone.
+    """
+    path = _write(repo_dir, "ice_in", "&grp\n  a = 1\n/\n")
+    calls = []
+
+    with patch.object(config_file_updater, "_new_parser", _parsers_failing_on_read_back(calls)):
+        with pytest.raises(ValueError, match=r"ice_in: the edited file would not read back") as err:
+            ConfigFileUpdater(repo_dir).update_params({"grp": {"a": 2}}, "ice_in")
+
+    assert len(calls) == 2
+    assert str(err.value.__cause__) in str(err.value)
+    assert path.read_text() == "&grp\n  a = 1\n/\n"
+
+
+def test_update_params_does_not_read_back_an_unchanged_file(repo_dir):
+    path = _write(repo_dir, "ice_in", "&grp\n  a = 1\n/\n")
+    calls = []
+
+    with patch.object(config_file_updater, "_new_parser", _parsers_failing_on_read_back(calls)):
+        ConfigFileUpdater(repo_dir).update_params({"grp": {"a": 1}}, "ice_in")
+
+    assert len(calls) == 1
+    assert path.read_text() == "&grp\n  a = 1\n/\n"
+
+
+def test_namelist_remove_never_writes_a_file_that_does_not_parse(repo_dir):
+    """
+    Removing `b` from `a = .true. b = 2` joins the next line onto the first, `a = .true.c = 3`, with
+    access-config-utils main (access-config-utils#113). The file stays as it was, whether the parser
+    refuses to read it (0.7) or the updater refuses what it would write.
+    """
+    text = "&g\n a = .true. b = 2\n ,c = 3\n/\n"
+    path = _write(repo_dir, "ice_in", text)
+
+    with pytest.raises(ValueError, match=r"ice_in: "):
+        ConfigFileUpdater(repo_dir).update_params({"g": {"b": REMOVED}}, "ice_in", state={})
+
+    assert path.read_text() == text
 
 
 # --- one generic merge for every format: update, add, REMOVE, PRESERVE ---

@@ -860,6 +860,7 @@ class ConfigFileUpdater:
             raise ValueError(
                 f"\n -- {filename}: {fmt.parser.__name__} cannot read this file, so it is not changed:\n{err}"
             ) from err
+        original = path.read_bytes()
 
         if fmt.apply is not None:
             _refuse_none(param_dict, filename)
@@ -884,6 +885,18 @@ class ConfigFileUpdater:
                 json.dumps(state)
             except TypeError as err:
                 raise ValueError(f"\n -- {filename}: cannot save the positional baseline as JSON: {err}") from err
+
+        text = str(config)
+        if text.encode("utf-8") != original:
+            # An edit can give text that the parser does not read back, e.g. a deleted namelist
+            # assignment that joins two lines (access-config-utils#113). Refuse it, rather than leave
+            # a file that the model cannot read.
+            try:
+                _new_parser(fmt).parse(text)
+            except Exception as err:
+                raise ValueError(
+                    f"\n -- {filename}: the edited file would not read back, so it is not changed:\n{err}"
+                ) from err
 
         # A configuration that is a symbolic link, to a file inside the repository or outside it, is
         # replaced by a file of its own, so that the edit is committed with the branch and reaches no
