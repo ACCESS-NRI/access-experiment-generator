@@ -305,6 +305,7 @@ _PERTURBATION = {"type": "scaling", "dimension": "constant", "value": 1, "calend
         ("ice_in", "&grp\n  inner = 1\n/\n", {"grp": {"inner": None}}),
         ("ice_in", "&dynamics_nml\n  cosw = 1.0\n  sinw = 0.0\n/\n", {"dynamics_nml": {"turning_angle": None}}),
         ("atmosphere/forcing.json", _FORCING, {"tas": {"filename": None}}),
+        ("atmosphere/forcing.json", _FORCING, {"tas": {"values": [[None]]}}),
         ("atmosphere/forcing.json", _FORCING, {"tas": {"perturbations": None}}),
         ("atmosphere/forcing.json", _FORCING, {"tas": {"perturbations": [{**_PERTURBATION, "comment": None}]}}),
         ("nuopc.runseq", "runSeq::\n@900\n  OCN\n@\n::\n", {"cpl_dt": None}),
@@ -668,6 +669,8 @@ def test_namelist_fortran_text(repo_dir):
         ("1, 1, 1", "3*2", [2, 2, 2]),
         ("0.0, 0.0, 0.0", '"2*1.0d-1, 3.0,"', [0.1, 0.1, 3.0]),
         ("0, 0, 0", '"1, 2, 3,"', [1, 2, 3]),
+        ("1, , 3", '"4, , 6"', [4, None, 6]),
+        ("2*, 3", '"2*, 6"', [None, None, 6]),
         ("0, 0, 0", '"2 3 4"', [2, 3, 4]),
         ("'x', 'y', 'z'", "\"'ice' 'atm'\"", ["ice", "atm"]),
         ("'old'", "\"'REMOVE'\"", "REMOVE"),
@@ -682,6 +685,20 @@ def test_namelist_legacy_fortran_text_from_yaml(repo_dir, before, yaml_value, ex
     ConfigFileUpdater(repo_dir).update_params(params, "input.nml")
 
     assert _read(repo_dir, "input.nml")["grp"].get("v") == expected
+
+
+@pytest.mark.parametrize("value", ["4, , 6", "2*, 6", "4, ,"])
+def test_namelist_refuses_to_introduce_unsupported_fortran_omissions(repo_dir, value):
+    original = "&grp\n  v = 1, 2, 3\n/\n"
+    path = _write(repo_dir, "input.nml", original)
+    params = YAMLParser().parse(f'grp:\n  v: "{value}"\n')
+    state = {}
+
+    with pytest.raises(ValueError, match=r"input\.nml\.grp\.v: cannot write"):
+        ConfigFileUpdater(repo_dir).update_params(params, path.name, state=state)
+
+    assert path.read_text() == original
+    assert state == {}
 
 
 @pytest.mark.parametrize("fields_in", ["'u_flux', 'v_flux'", ["u_flux", "v_flux"]])
