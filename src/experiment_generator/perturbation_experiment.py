@@ -191,7 +191,7 @@ class PerturbationExperiment(BaseExperiment):
                 single_run_file_params = {}
                 for filename, param_dict in file_params_all.items():
                     run_specific_params = self._extract_run_specific_params(
-                        param_dict, indx, total_exps, unwrap_fortran_text=_is_namelist(str(filename))
+                        param_dict, indx, total_exps, unwrap_namelist_scalars=_is_namelist(str(filename))
                     )
                     single_run_file_params[filename] = run_specific_params
 
@@ -206,7 +206,7 @@ class PerturbationExperiment(BaseExperiment):
         return experiment_definitions
 
     def _extract_run_specific_params(
-        self, nested_dict: dict, indx: int, total_exps: int, *, unwrap_fortran_text: bool = False
+        self, nested_dict: dict, indx: int, total_exps: int, *, unwrap_namelist_scalars: bool = False
     ) -> dict:
         """
         Recursively extract parameters for a specific run index from nested structures.
@@ -231,7 +231,7 @@ class PerturbationExperiment(BaseExperiment):
             - else -> error (len must equal total_exps)
          - plain list (scalars, strings):
             - if outer length == 1: broadcasts the single value to all branches.
-            - For namelists, broadcast Fortran text reaches the updater as one string.
+            - For namelists, a broadcast value reaches the updater as a scalar, except positional markers.
             - if outer length == total_exps: extracts by index.
             - else -> error (len must equal total_exps)
          - other scalar / strings: broadcasts the single value to all branches.
@@ -296,7 +296,9 @@ class PerturbationExperiment(BaseExperiment):
             return True, cleaned
 
         def extract(mapping):
-            return self._extract_run_specific_params(mapping, indx, total_exps, unwrap_fortran_text=unwrap_fortran_text)
+            return self._extract_run_specific_params(
+                mapping, indx, total_exps, unwrap_namelist_scalars=unwrap_namelist_scalars
+            )
 
         result = {}
         for key, value in nested_dict.items():
@@ -386,13 +388,8 @@ class PerturbationExperiment(BaseExperiment):
                 if len(value) == 1 or (len(value) > 1 and all(i == value[0] for i in value)):
                     keep_v, sel = _select_from_list(value[0])
                     if keep_v:
-                        fortran_text = (
-                            unwrap_fortran_text
-                            and isinstance(sel, str)
-                            and not _is_removed_str(sel)
-                            and not _is_preserved_str(sel)
-                        )
-                        result[key] = sel if fortran_text else [sel]
+                        as_scalar = unwrap_namelist_scalars and not _is_removed_str(sel) and not _is_preserved_str(sel)
+                        result[key] = sel if as_scalar else [sel]
                         continue
                 else:
                     if len(value) != total_exps:

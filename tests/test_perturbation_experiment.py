@@ -109,6 +109,24 @@ def test_collect_defs_warns_and_skips_block_without_branches(tmp_repo_dir, indat
         ),
         (
             "input.nml",
+            "&grp\n  v = 1, 2, 3\n/\n",
+            {"grp": {"v": [5]}},
+            "v = 5\n",
+        ),
+        (
+            "input.nml",
+            "&grp\n  v = 1, 2, 3\n/\n",
+            {"grp": {"v": [5, 5]}},
+            "v = 5\n",
+        ),
+        (
+            "input.nml",
+            "&grp\n  v = .false., .false.\n/\n",
+            {"grp": {"v": [True]}},
+            "v = .true.\n",
+        ),
+        (
+            "input.nml",
             "&grp\n  labels = 'on', 'off'\n/\n",
             {"grp": {"labels": [[".false.", ".true."]]}},
             "labels = '.false.', '.true.'",
