@@ -25,7 +25,7 @@ Two files are not a merge of the parameters at all, so they apply the parameters
  - `field_table`: the parameters are laid out by field, model and field type, with the methods of each
    entry as a list, and are merged on that layout before only the lines that changed are written.
 
-A value of ~ (None) is only written to YAML files, as a null value. Every other file refuses it: each
+A YAML null (~ or null) in the plan is only written to YAML files. Every other file refuses it: each
 format has its own idea of a key with no value, and REMOVE and PRESERVE say what is meant instead.
 """
 
@@ -79,23 +79,21 @@ def _unwrap_broadcast(value):
     return value
 
 
-def _refuse_none(params: dict, path: str) -> None:
+def _refuse_none(value, path: str) -> None:
     """
     Refuse ~ (None) in the changes to a file that is not a YAML file.
     """
-    for key, value in params.items():
-        key_path = f"{path}.{key}"
-        if value is None or (isinstance(value, list) and None in value):
-            raise ValueError(
-                f"\n -- {key_path}: ~ (no value) can only be written to a YAML file: use REMOVE to remove it "
-                "(the model then uses its default) or PRESERVE to keep its value"
-            )
-        if isinstance(value, dict):
-            _refuse_none(value, key_path)
-        elif isinstance(value, list):
-            for i, item in enumerate(value):
-                if isinstance(item, dict):
-                    _refuse_none(item, f"{key_path}[{i}]")
+    if value is None:
+        raise ValueError(
+            f"\n -- {path}: ~ (no value) can only be written to a YAML file: use REMOVE to remove it "
+            "(the model then uses its default) or PRESERVE to keep its value"
+        )
+    if isinstance(value, dict):
+        for key, item in value.items():
+            _refuse_none(item, f"{path}.{key}")
+    elif isinstance(value, list):
+        for i, item in enumerate(value):
+            _refuse_none(item, f"{path}[{i}]")
 
 
 # --- config.yaml ---
@@ -125,7 +123,7 @@ _FORTRAN_STRING = re.compile(r"""'((?:[^']|'')*)'|"((?:[^"]|"")*)\"""")
 _FORTRAN_INTEGER = re.compile(r"[+-]?\d+")
 _FORTRAN_REAL = re.compile(r"[+-]?(?:\d+\.\d*|\.\d+|\d+)(?:[eEdD][+-]?\d+)?")
 _FORTRAN_LOGICALS = {".true.": True, ".t.": True, ".false.": False, ".f.": False}
-_FORTRAN_REPEAT = re.compile(r"(0*[1-9][0-9]*)\*(.+)", re.DOTALL)
+_FORTRAN_REPEAT = re.compile(r"(0*[1-9][0-9]*)\*(.*)", re.DOTALL)
 # A quoted character constant, with an optional repeat count, as a separate value in a list
 _FORTRAN_QUOTED_ITEM = re.compile(r"""(?:0*[1-9][0-9]*\*)?(?:'(?:[^']|'')*'|"(?:[^"]|"")*")""")
 _FORTRAN_BLANK_SEPARATED = re.compile(rf"\s*{_FORTRAN_QUOTED_ITEM.pattern}(?:\s+{_FORTRAN_QUOTED_ITEM.pattern})+\s*")
@@ -209,7 +207,7 @@ def _parse_numeric_fortran_text(text: str):
 
     value = config.get("values", {}).get("value", text)
     numeric = (int, float)
-    if isinstance(value, list) and all(isinstance(item, numeric) for item in value):
+    if isinstance(value, list) and all(item is None or isinstance(item, numeric) for item in value):
         return list(value)
     return value if isinstance(value, numeric) else text
 
@@ -252,9 +250,13 @@ def _from_fortran_text(value, current=None):
 
     constants = []
     for count, item in repetitions:
-        is_constant, constant = _fortran_constant(item, as_string)
-        if not is_constant:
-            return _parse_numeric_fortran_text(value)
+        if not item and not as_string and value.strip():
+            # An empty item or a repeat count with no value leaves a Fortran position unset.
+            constant = None
+        else:
+            is_constant, constant = _fortran_constant(item, as_string)
+            if not is_constant:
+                return _parse_numeric_fortran_text(value)
         constants.extend([constant] * count)
     return constants[0] if len(constants) == 1 else constants
 
@@ -285,6 +287,8 @@ def _prepare_namelist(config: dict, params: dict, target_file: str, directory: P
     The groups themselves are never removed, even when all their variables are, because the model
     reading the file expects to find them. A group not in the file yet is added.
     """
+    # Reject nulls in the YAML plan before converting legacy text, where None is a Fortran omission.
+    _refuse_none(params, target_file)
     targets = []
     for group_name, group_value in params.items():
         if not isinstance(group_value, dict):
@@ -870,7 +874,7 @@ class ConfigFileUpdater:
             case_insensitive_state_prefix = f"{filename}." if is_namelist else None
             for base, changes, change_path in fmt.prepare(config, param_dict, filename, self.directory):
                 # the changes as they will be written, e.g. without the perturbations marked REMOVE
-                if not fmt.accepts_none:
+                if not (fmt.accepts_none or is_namelist):
                     _refuse_none(changes, change_path)
                 update_config_entries(
                     base,
