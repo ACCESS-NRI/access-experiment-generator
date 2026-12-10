@@ -8,22 +8,26 @@ PRESERVED = "PRESERVE"
 REMOVE_STATE_DIR = ".expt_remove_states"
 
 
+class _LiteralString(str):
+    """A string explicitly quoted in the target format, to write as data."""
+
+
 def _is_removed_str(x) -> bool:
     """
     Check if a value is the explicit delete marker ("REMOVE").
 
-    Returns True if `x` is a string equal to REMOVED, otherwise False.
+    Explicitly quoted target-format strings remain data.
     """
-    return isinstance(x, str) and x == REMOVED
+    return isinstance(x, str) and not isinstance(x, _LiteralString) and x == REMOVED
 
 
 def _is_preserved_str(x) -> bool:
     """
-    Check if a value is the explicit keep marker ("PRESERVED").
+    Check if a value is the explicit keep marker ("PRESERVE").
 
-    Returns True if `x` is a string equal to PRESERVED, otherwise False.
+    Explicitly quoted target-format strings remain data.
     """
-    return isinstance(x, str) and x == PRESERVED
+    return isinstance(x, str) and not isinstance(x, _LiteralString) and x == PRESERVED
 
 
 def _is_seq(x) -> bool:

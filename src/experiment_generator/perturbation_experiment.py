@@ -6,13 +6,7 @@ from collections.abc import Mapping  # , Sequence  # , Hashable
 from payu.branch import checkout_branch
 from .base_experiment import BaseExperiment
 from payu.git_utils import GitRepository
-from .f90nml_updater import F90NamelistUpdater
-from .config_updater import ConfigUpdater
-from .nuopc_runconfig_updater import NuopcRunConfigUpdater
-from .mom6_input_updater import Mom6InputUpdater
-from .nuopc_runseq_updater import NuopcRunseqUpdater
-from .om2_forcing_updater import Om2ForcingUpdater
-from .field_table_updater import FieldTableUpdater
+from .config_file_updater import ConfigFileUpdater, _is_namelist
 from .common_var import BRANCH_KEY, _is_removed_str, _is_preserved_str, _is_seq
 from .utils import _strip_preserved
 from .state_store import RemoveStateStore
@@ -51,41 +45,21 @@ class PerturbationExperiment(BaseExperiment):
         # state store for managing parameter removals
         self.state_store = RemoveStateStore(self.directory)
 
-        # updater for each configuration file
-        self.f90namelistupdater = F90NamelistUpdater(directory)
-        self.configupdater = ConfigUpdater(directory)
-        self.nuopcrunconfigupdater = NuopcRunConfigUpdater(directory)
-        self.mom6inputupdater = Mom6InputUpdater(directory)
-        self.nuopcrunsequpdater = NuopcRunseqUpdater(directory)
-        self.om2forcingupdater = Om2ForcingUpdater(directory)
-        self.fieldtableupdater = FieldTableUpdater(directory)
+        # updater for every configuration file that has a parser
+        self.configfileupdater = ConfigFileUpdater(directory)
 
     def _apply_updates(self, file_params: dict[str, dict], state: dict | None = None) -> None:
         """
         Apply a dict of `{filename: parameters}` to different config files.
         """
         for filename, params in file_params.items():
-            # TODO: this is temporary because f90nml_updater.update_nml_params does not use
-            # update_config_entries() yet. This will be fixed as long as access-parsers implements.
+            # strip "PRESERVE" markers first, so that the updaters only see the changes to make
             should_apply, params = _strip_preserved(params)
             if not should_apply:
                 params = {}
 
-            if filename.endswith("_in") or filename.endswith(".nml") or os.path.basename(filename) == "namelists":
-                # Fortran namelist does not contain nested lists hence state store is not required here
-                self.f90namelistupdater.update_nml_params(params, filename)
-            elif filename.endswith(".yaml"):
-                self.configupdater.update_config_params(params, filename, state=state)
-            elif filename == "nuopc.runconfig":
-                self.nuopcrunconfigupdater.update_runconfig_params(params, filename, state=state)
-            elif filename == "MOM_input":
-                self.mom6inputupdater.update_mom6_params(params, filename, state=state)
-            elif filename == "nuopc.runseq":
-                self.nuopcrunsequpdater.update_nuopc_runseq(params, filename, state=state)
-            elif filename == "atmosphere/forcing.json":
-                self.om2forcingupdater.update_forcing_params(params, filename, state=state)
-            elif filename.endswith("field_table"):
-                self.fieldtableupdater.update_field_table_params(params, filename, state=state)
+            if ConfigFileUpdater.parser_for(filename) is not None:
+                self.configfileupdater.update_params(params, filename, state=state)
 
     def _run_checkout(self, **kwargs) -> None:
         """
@@ -216,7 +190,9 @@ class PerturbationExperiment(BaseExperiment):
             for indx, branch_name in enumerate(branch_names):
                 single_run_file_params = {}
                 for filename, param_dict in file_params_all.items():
-                    run_specific_params = self._extract_run_specific_params(param_dict, indx, total_exps)
+                    run_specific_params = self._extract_run_specific_params(
+                        param_dict, indx, total_exps, unwrap_namelist_scalars=_is_namelist(str(filename))
+                    )
                     single_run_file_params[filename] = run_specific_params
 
                 experiment_definitions.append(
@@ -229,7 +205,9 @@ class PerturbationExperiment(BaseExperiment):
 
         return experiment_definitions
 
-    def _extract_run_specific_params(self, nested_dict: dict, indx: int, total_exps: int) -> dict:
+    def _extract_run_specific_params(
+        self, nested_dict: dict, indx: int, total_exps: int, *, unwrap_namelist_scalars: bool = False
+    ) -> dict:
         """
         Recursively extract parameters for a specific run index from nested structures.
         It handles,
@@ -253,6 +231,7 @@ class PerturbationExperiment(BaseExperiment):
             - else -> error (len must equal total_exps)
          - plain list (scalars, strings):
             - if outer length == 1: broadcasts the single value to all branches.
+            - For namelists, a broadcast value reaches the updater as a scalar, except positional markers.
             - if outer length == total_exps: extracts by index.
             - else -> error (len must equal total_exps)
          - other scalar / strings: broadcasts the single value to all branches.
@@ -316,11 +295,16 @@ class PerturbationExperiment(BaseExperiment):
                 return True, cleaned
             return True, cleaned
 
+        def extract(mapping):
+            return self._extract_run_specific_params(
+                mapping, indx, total_exps, unwrap_namelist_scalars=unwrap_namelist_scalars
+            )
+
         result = {}
         for key, value in nested_dict.items():
             # nested dictionary (Mapping)
             if isinstance(value, Mapping):
-                keep_v, cleaned = _filter_value(self._extract_run_specific_params(value, indx, total_exps))
+                keep_v, cleaned = _filter_value(extract(value))
                 if keep_v:
                     result[key] = cleaned
                 continue
@@ -334,7 +318,7 @@ class PerturbationExperiment(BaseExperiment):
                     # Clean each item first (so empties fall out)
                     cleaned_items = []
                     for item in value:
-                        keep_v, item_clean = _filter_value(self._extract_run_specific_params(item, indx, total_exps))
+                        keep_v, item_clean = _filter_value(extract(item))
                         if keep_v:
                             cleaned_items.append(item_clean)
                     if not cleaned_items:
@@ -372,9 +356,7 @@ class PerturbationExperiment(BaseExperiment):
 
                                 # recurse into dicts
                                 if isinstance(i, Mapping):
-                                    keep_v, cleaned = _filter_value(
-                                        self._extract_run_specific_params(i, indx, total_exps)
-                                    )
+                                    keep_v, cleaned = _filter_value(extract(i))
                                     slots.append(cleaned if keep_v else {})
                                     continue
 
@@ -386,7 +368,7 @@ class PerturbationExperiment(BaseExperiment):
                             # recurse for each dict
                             items = []
                             for d in inner:
-                                items.append(self._extract_run_specific_params(d, indx, total_exps))
+                                items.append(extract(d))
                             result[key] = items
                             continue
                         # otherwise, treat as a plain list
@@ -406,7 +388,8 @@ class PerturbationExperiment(BaseExperiment):
                 if len(value) == 1 or (len(value) > 1 and all(i == value[0] for i in value)):
                     keep_v, sel = _select_from_list(value[0])
                     if keep_v:
-                        result[key] = [sel]
+                        as_scalar = unwrap_namelist_scalars and not _is_removed_str(sel) and not _is_preserved_str(sel)
+                        result[key] = sel if as_scalar else [sel]
                         continue
                 else:
                     if len(value) != total_exps:
