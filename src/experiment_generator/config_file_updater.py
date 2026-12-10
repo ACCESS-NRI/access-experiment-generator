@@ -52,6 +52,7 @@ from access.config import (
     NUOPCRunSeqParser,
     YAMLParser,
 )
+from access.config.config_dict import _write_file
 from access.config.config_store import ConfigStore
 from access.config.entry_style import probe_entry_style
 from access.config.tree_edits import parse_entry_nodes, splice_entry_nodes
@@ -897,12 +898,9 @@ class ConfigFileUpdater:
                 raise ValueError(
                     f"\n -- {filename}: the edited file would not read back, so it is not changed:\n{err}"
                 ) from err
-
-        # A configuration that is a symbolic link, to a file inside the repository or outside it, is
-        # replaced by a file of its own, so that the edit is committed with the branch and reaches no
-        # other file. access-config-utils 0.7 still refuses a link whose target the user cannot write.
-        # A file that cannot be replaced whole is left as it is rather than written over in place.
-        config.save(path, follow_symlinks=False, atomic=True)
+            # Use the same atomic writer as Config.save, with the text that actually passed validation.
+            # In particular, an edited symlink is replaced locally, without writing to the target.
+            _write_file(path, text, follow_symlinks=False, atomic=True)
         if saved_state is not None:
             saved_state.clear()
             saved_state.update(state)

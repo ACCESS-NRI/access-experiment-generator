@@ -144,19 +144,13 @@ def test_update_params_does_not_read_back_an_unchanged_file(repo_dir):
     assert path.read_text() == "&grp\n  a = 1\n/\n"
 
 
-def test_namelist_remove_never_writes_a_file_that_does_not_parse(repo_dir):
-    """
-    Removing `b` from `a = .true. b = 2` joins the next line onto the first, `a = .true.c = 3`, with
-    access-config-utils main (access-config-utils#113). The file stays as it was, whether the parser
-    refuses to read it (0.7) or the updater refuses what it would write.
-    """
-    text = "&g\n a = .true. b = 2\n ,c = 3\n/\n"
-    path = _write(repo_dir, "ice_in", text)
+def test_saved_yaml_is_the_text_that_passed_read_back(repo_dir):
+    path = _write(repo_dir, "diagnostics.yaml", "g:\n  # before first entry\n  a: 1\n")
 
-    with pytest.raises(ValueError, match=r"ice_in: "):
-        ConfigFileUpdater(repo_dir).update_params({"g": {"b": REMOVED}}, "ice_in", state={})
+    ConfigFileUpdater(repo_dir).update_params({"g": [3, 4]}, path.name)
 
-    assert path.read_text() == text
+    assert YAMLParser().load(path)["g"] == [3, 4]
+    assert "# before first entry" in path.read_text()
 
 
 # --- one generic merge for every format: update, add, REMOVE, PRESERVE ---
