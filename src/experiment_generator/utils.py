@@ -125,6 +125,9 @@ def _assign(base: dict, key, value, path: str) -> None:
     write there (e.g. a block for a scalar, or a scalar for a list written with a repeat count) is
     removed and added again instead, which moves it to the end of its block. If the parser cannot
     apply a list edit, keep its original assignments and report the error.
+
+    A list of one value that the parser refuses is written as that value: a namelist does not tell
+    `n = 7` from a list of one, and refuses the latter.
     """
     if not isinstance(base, Config):
         base[key] = value
@@ -137,6 +140,10 @@ def _assign(base: dict, key, value, path: str) -> None:
                 base[key] = value
                 return
             except (TypeError, ValueError, SyntaxError):
+                if isinstance(value, list) and len(value) == 1:
+                    # The parser refuses the value where it refuses the list, e.g. for a repeat count
+                    base[key] = value[0]
+                    return
                 if isinstance(current, ConfigList) and isinstance(value, list):
                     # Reinserting a refused list would discard array indices, repeat counts
                     # and other information present only in the original assignments.
@@ -366,12 +373,35 @@ def update_config_entries(
         if not should_apply:
             continue  # no change for this key; keep existing value
 
+        key_path = _path_join(path, str(k))
+
+        current = base.get(k)
+        if (
+            isinstance(v, list)
+            and k in base
+            and not isinstance(current, (list, Mapping))
+            and _positional_baseline_key(key_path, state, case_insensitive_state_prefix) in state
+        ):
+            # An earlier run merged a list here by position and left one value, which a namelist writes
+            # as a scalar: merge by position again, against the list recorded then.
+            merged = _merge_lists_positional(
+                [current],
+                v,
+                path=key_path,
+                state=state,
+                pop_key=pop_key,
+                case_insensitive_state_prefix=case_insensitive_state_prefix,
+            )
+            if merged is None or (pop_key and not merged):
+                base.pop(k, None)
+            else:
+                _assign(base, k, merged, key_path)
+            continue
+
         # if the incoming value is a single value list but the base value is scalar,
         # then treat it as a scalar.
-        if isinstance(v, list) and len(v) == 1 and not isinstance(base.get(k), list):
+        if isinstance(v, list) and len(v) == 1 and not isinstance(current, list):
             v = v[0]
-
-        key_path = _path_join(path, str(k))
 
         if isinstance(v, Mapping) and isinstance(base.get(k), Mapping):
             update_config_entries(

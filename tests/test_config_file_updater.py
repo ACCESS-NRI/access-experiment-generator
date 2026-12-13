@@ -530,7 +530,8 @@ def test_yaml_shorter_list_with_markers_keeps_the_tail(repo_dir):
     [
         ("v(3:4) = 1.0, 2.0", [1.0, 2.0, 3.0], "array qualifiers"),
         ("v = 3*1.0", [2.0, 1.0, 1.0], "repeat"),
-        ("v = 'a', 'b'", ["REMOVE", "PRESERVE"], "at least two elements"),
+        ("v(1:2) = 1.0, 2.0", ["REMOVE", "PRESERVE"], "array qualifiers"),
+        ("v = 2*1.0", ["REMOVE", "PRESERVE"], "repeat"),
     ],
 )
 def test_namelist_refused_list_edit_keeps_the_original_assignments(repo_dir, assignment, change, message):
@@ -539,6 +540,57 @@ def test_namelist_refused_list_edit_keeps_the_original_assignments(repo_dir, ass
     with pytest.raises(ValueError, match=rf"ice_in\.grp\.v:.*{message}"):
         ConfigFileUpdater(repo_dir).update_params({"grp": {"v": change}}, "ice_in")
     assert path.read_text() == original
+
+
+@pytest.mark.parametrize(
+    ("assignment", "change", "written"),
+    [
+        ("v = 'a', 'b'", ["REMOVE", "PRESERVE"], "v = 'b'"),
+        ("v = 1, 2", [7], "v = 7"),
+        ("v = 1, 2, 3", ["REMOVE", "REMOVE", "PRESERVE"], "v = 3"),
+        ("v = 1, 2", ["REMOVE"], "v = 2"),
+    ],
+)
+def test_namelist_list_edit_that_leaves_one_value_writes_it_in_place(repo_dir, assignment, change, written):
+    """
+    A namelist does not tell a list of one value from that value, so the value is written as a scalar,
+    where the list was. A second run with the same changes merges them against the list in the file
+    before the first, and so leaves the file as it is.
+    """
+    path = _write(repo_dir, "ice_in", f"&grp\n  {assignment} ! keep this assignment\n  w = 1\n/\n")
+    state = {}
+    expected = f"&grp\n  {written} ! keep this assignment\n  w = 1\n/\n"
+
+    ConfigFileUpdater(repo_dir).update_params({"grp": {"v": change}}, "ice_in", state)
+    assert path.read_text() == expected
+
+    ConfigFileUpdater(repo_dir).update_params({"grp": {"v": change}}, "ice_in", state)
+    assert path.read_text() == expected
+
+
+@pytest.mark.parametrize(
+    ("change", "written"),
+    [
+        (["PRESERVE", "PRESERVE", "PRESERVE"], "v = 1, 2, 3"),
+        (["REMOVE", "PRESERVE"], "v = 2, 3"),
+        (["REMOVE", "REMOVE", "REMOVE"], None),
+        ([5, 6], "v = 5, 6"),
+        (8, "v = 8"),
+    ],
+)
+def test_namelist_later_run_merges_against_the_list_before_the_first(repo_dir, change, written):
+    """
+    After a run that left one value of `v = 1, 2, 3`, the markers of a later run still refer to the
+    positions of that list.
+    """
+    path = _write(repo_dir, "ice_in", "&grp\n  v = 1, 2, 3\n/\n")
+    state = {}
+    ConfigFileUpdater(repo_dir).update_params({"grp": {"v": ["REMOVE", "REMOVE", "PRESERVE"]}}, "ice_in", state)
+    assert path.read_text() == "&grp\n  v = 3\n/\n"
+
+    ConfigFileUpdater(repo_dir).update_params({"grp": {"v": change}}, "ice_in", state)
+
+    assert path.read_text() == ("&grp\n/\n" if written is None else f"&grp\n  {written}\n/\n")
 
 
 def test_namelist_mixed_list_in_another_order_is_written_in_place(repo_dir):
