@@ -134,7 +134,7 @@ def test_collect_defs_warns_and_skips_block_without_branches(tmp_repo_dir, indat
         (
             "input.nml",
             "&grp\n  v = 1, 2, 3\n/\n",
-            {"grp": {"v": ["REMOVE"]}},
+            {"grp": {"v": [["REMOVE"]]}},
             "v = 2, 3",
         ),
     ],
@@ -149,6 +149,40 @@ def test_broadcast_scalars_reach_format_specific_hooks(tmp_repo_dir, indata, fil
         path.write_text(original)
         experiment._apply_updates(definition.file_params)
         assert expected in path.read_text()
+
+
+@pytest.mark.parametrize("v", ["REMOVE", ["REMOVE"], ["REMOVE", "REMOVE"], ["REMOVE", 5]])
+def test_a_branch_given_remove_drops_the_whole_namelist_array(tmp_repo_dir, indata, v):
+    """
+    REMOVE for a branch drops the variable, whatever the other branches are given: a list of the same
+    value for every branch is that value, as a broadcast list is.
+    """
+    path = tmp_repo_dir / "input.nml"
+    perturbations = {"case": {"branches": ["first", "second"], "input.nml": {"grp": {"v": v, "w": 4}}}}
+    experiment = pert_exp.PerturbationExperiment(directory=tmp_repo_dir, indata=indata)
+    experiment.configfileupdater = ConfigFileUpdater(tmp_repo_dir)
+
+    first = experiment._collect_experiment_definitions(perturbations)[0]
+    path.write_text("&grp\n  v = 1, 2, 3\n  w = 1\n/\n")
+    experiment._apply_updates(first.file_params)
+
+    assert path.read_text() == "&grp\n  w = 4\n/\n"
+
+
+def test_a_list_of_markers_for_every_branch_edits_the_namelist_array(tmp_repo_dir, indata):
+    """
+    Given to every branch as a list of lists, a list of markers drops or keeps elements of the array.
+    """
+    path = tmp_repo_dir / "input.nml"
+    perturbations = {"case": {"branches": ["first", "second"], "input.nml": {"grp": {"v": [["REMOVE", "PRESERVE"]]}}}}
+    experiment = pert_exp.PerturbationExperiment(directory=tmp_repo_dir, indata=indata)
+    experiment.configfileupdater = ConfigFileUpdater(tmp_repo_dir)
+
+    for definition in experiment._collect_experiment_definitions(perturbations):
+        path.write_text("&grp\n  v = 1, 2, 3\n/\n")
+        experiment._apply_updates(definition.file_params)
+
+        assert path.read_text() == "&grp\n  v = 2, 3\n/\n"
 
 
 def test_per_branch_preserve_keeps_the_original_value(tmp_repo_dir, indata):

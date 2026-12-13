@@ -231,7 +231,8 @@ class PerturbationExperiment(BaseExperiment):
             - else -> error (len must equal total_exps)
          - plain list (scalars, strings):
             - if outer length == 1: broadcasts the single value to all branches.
-            - For namelists, a broadcast value reaches the updater as a scalar, except positional markers.
+            - For namelists, a broadcast value reaches the updater as a scalar, REMOVE and PRESERVE included:
+              positional markers are given as a list of lists, e.g. `[[REMOVE, PRESERVE]]`.
             - if outer length == total_exps: extracts by index.
             - else -> error (len must equal total_exps)
          - other scalar / strings: broadcasts the single value to all branches.
@@ -388,8 +389,9 @@ class PerturbationExperiment(BaseExperiment):
                 if len(value) == 1 or (len(value) > 1 and all(i == value[0] for i in value)):
                     keep_v, sel = _select_from_list(value[0])
                     if keep_v:
-                        as_scalar = unwrap_namelist_scalars and not _is_removed_str(sel) and not _is_preserved_str(sel)
-                        result[key] = sel if as_scalar else [sel]
+                        # REMOVE and PRESERVE too, so that `[REMOVE, REMOVE]` means what `[REMOVE, 5]` means
+                        # for the first branch. A positional marker list is given as a list of lists.
+                        result[key] = sel if unwrap_namelist_scalars else [sel]
                         continue
                 else:
                     if len(value) != total_exps:
