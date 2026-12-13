@@ -958,8 +958,19 @@ def test_turning_angle_remove_only_affects_dynamics_cos_sin(repo_dir):
 
 def test_turning_angle_preserve_requires_existing_cos_sin(repo_dir):
     _write(repo_dir, "ice_in", "&dynamics_nml\n/\n")
-    with pytest.raises(ValueError, match="Cannot preserve turning_angle"):
+    with pytest.raises(ValueError, match=r"ice_in\.dynamics_nml\.turning_angle: Cannot preserve turning_angle"):
         ConfigFileUpdater(repo_dir).update_params({"dynamics_nml": {"turning_angle": "PRESERVE"}}, "ice_in")
+
+
+@pytest.mark.parametrize("angle", ["25 deg", True, ".true.", float("nan"), float("inf"), [10, 20]])
+def test_turning_angle_that_is_no_number_is_refused(repo_dir, angle):
+    original = "&dynamics_nml\n  cosw = 1.0\n  sinw = 0.0\n/\n"
+    path = _write(repo_dir, "ice_in", original)
+
+    with pytest.raises(ValueError, match=r"ice_in\.dynamics_nml\.Turning_Angle: the turning angle must be a number"):
+        ConfigFileUpdater(repo_dir).update_params({"dynamics_nml": {"Turning_Angle": angle}}, "ice_in")
+
+    assert path.read_text() == original
 
 
 def test_turning_angle_preserve_keeps_existing_cos_sin(repo_dir):

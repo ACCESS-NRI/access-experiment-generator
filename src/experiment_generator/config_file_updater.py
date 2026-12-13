@@ -316,6 +316,9 @@ def _turning_angle_changes(config: dict, turning_angle) -> dict:
             raise ValueError("Cannot preserve turning_angle: no existing cosw and sinw found in `dynamics_nml`")
         return {}
 
+    is_number = isinstance(turning_angle, (int, float)) and not isinstance(turning_angle, bool)
+    if not (is_number and math.isfinite(turning_angle)):
+        raise ValueError(f"the turning angle must be a number of degrees, not {turning_angle!r}")
     angle = math.radians(turning_angle)
     return {"cosw": math.cos(angle), "sinw": math.sin(angle)}
 
@@ -355,7 +358,10 @@ def _prepare_namelist(config: dict, params: dict, target_file: str, directory: P
                 turning_angle = _from_fortran_text(_unwrap_broadcast(changes.pop(angle_key)))
                 _refuse_none({angle_key: turning_angle}, f"{target_file}.{group_name}")
                 if target_file.endswith(CICE_NAMELISTS):
-                    derived = _turning_angle_changes(config, turning_angle)
+                    try:
+                        derived = _turning_angle_changes(config, turning_angle)
+                    except ValueError as err:
+                        raise ValueError(f"\n -- {target_file}.{group_name}.{angle_key}: {err}") from err
                     # Explicit namelist variables take precedence regardless of spelling.
                     changes = {**{key: value for key, value in derived.items() if key not in names}, **changes}
 
