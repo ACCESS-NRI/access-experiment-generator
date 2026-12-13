@@ -9,6 +9,7 @@ This module provides helper functions
     - "PRESERVE": keep a key or element (do not delete or modify).
 """
 
+import warnings
 from collections.abc import Mapping, Sequence
 from .common_var import _is_removed_str, _is_preserved_str, _is_seq
 from copy import deepcopy
@@ -236,6 +237,14 @@ def _merge_lists_positional(
     # a list without markers replaces the old one, so that a shorter list does not keep the old tail
     # (the baseline is still recorded above, for a later run with markers)
     if change_list and _is_plain_item(change_list):
+        if len(change_list) < len(base_list):
+            # Before, a shorter list kept the rest of the old one: say so to a plan written for that.
+            removed = list(base_list[len(change_list) :])
+            warnings.warn(
+                f"\n -- {path}: the new list is shorter than the one in the file, which loses {removed!r} at its "
+                "end. To keep a value, put PRESERVE in its place, e.g. [new.nc, PRESERVE].",
+                UserWarning,
+            )
         return type(base_list)(_clean_removes(change_list, pop_key=pop_key))
 
     def _baseline_slot(i: int):

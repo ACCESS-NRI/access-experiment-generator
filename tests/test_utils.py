@@ -334,6 +334,38 @@ def test_update_config_entries_list_without_markers_replaces_the_list(change, ex
     assert base == {"k": expected}
 
 
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (
+            [5, 6],
+            r"a\.k: the new list is shorter than the one in the file, which loses \[3, 4\] at its end\. To keep",
+        ),
+        (
+            [5, 6, 7],
+            r"a\.k: the new list is shorter than the one in the file, which loses \[4\] at its end\. To keep",
+        ),
+    ],
+)
+def test_update_config_entries_warns_that_a_shorter_list_removes_the_rest(change, message):
+    """
+    Before, a shorter list kept the rest of the old one, so a plan written for that is warned.
+    """
+    base = {"k": [1, 2, 3, 4]}
+
+    with pytest.warns(UserWarning, match=message):
+        update_config_entries(base, {"k": change}, path="a")
+
+    assert base == {"k": change}
+
+
+@pytest.mark.parametrize("change", [[5, 6, 7, 8], [5, 6, 7, 8, 9], [5, PRESERVED], [REMOVED, PRESERVED]])
+def test_update_config_entries_does_not_warn_for_a_list_that_keeps_the_rest(change, recwarn):
+    update_config_entries({"k": [1, 2, 3, 4]}, {"k": change})
+
+    assert not [w for w in recwarn if issubclass(w.category, UserWarning)]
+
+
 def test_update_config_entries_marker_in_a_nested_list_merges_by_index():
     """
     A marker at any depth makes the merge positional, so it is never written as a value.

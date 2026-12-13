@@ -512,7 +512,8 @@ def test_yaml_shorter_list_replaces_the_old_one(repo_dir):
     A list without markers is the whole new value: the old elements it leaves out are not kept.
     """
     _write(repo_dir, "config.yaml", "jobname: test_repo\ninput:\n    - a.nc\n    - b.nc\n    - c.nc\n")
-    ConfigFileUpdater(repo_dir).update_params({"input": ["new.nc"]}, "config.yaml", state={})
+    with pytest.warns(UserWarning, match=r"config\.yaml\.input: the new list .* loses \['b\.nc', 'c\.nc'\] at its end"):
+        ConfigFileUpdater(repo_dir).update_params({"input": ["new.nc"]}, "config.yaml", state={})
     assert _read(repo_dir, "config.yaml")["input"] == ["new.nc"]
 
 
