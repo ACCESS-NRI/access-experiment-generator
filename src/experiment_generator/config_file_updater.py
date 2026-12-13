@@ -34,7 +34,7 @@ import math
 import os
 import re
 import warnings
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from difflib import SequenceMatcher
@@ -55,6 +55,7 @@ from access.config import (
 from access.config.config_dict import _write_file
 from access.config.config_store import ConfigStore
 from access.config.entry_style import probe_entry_style
+from access.config.grammar_values import _infer
 from access.config.tree_edits import parse_entry_nodes, splice_entry_nodes
 from access.config.tree_navigation import AddParent, entries_of, entry_insertion_index, is_comment_line
 from access.config.tree_reader import entry_value, read_entries
@@ -576,15 +577,37 @@ def prune_empty_field_table_config(config: dict, *, keep_empty: Collection[tuple
 
 def _typed(value):
     """
-    Return the number a string spells, as the field table parser reads one, or the value itself.
+    Return the value a string spells in a field table, as the field manager and the parser read it (e.g.
+    `1` as a number and `'1'` as a string), or the value itself.
+
+    A string it spells is data, even one that reads as a marker once its quotes or blanks are gone, such
+    as `'REMOVE'`.
     """
-    if isinstance(value, str):
-        for convert in (int, float):
-            try:
-                return convert(value)
-            except ValueError:
-                pass
-    return value
+    if not isinstance(value, str) or _is_removed_str(value) or _is_preserved_str(value):
+        return value
+    typed = _infer(value.strip())
+    return _LiteralString(typed) if isinstance(typed, str) else typed
+
+
+def _typed_input(block):
+    """
+    Type the values of the methods of an entry in the YAML input as the parser types those in the file.
+
+    Only the input is typed: the methods read from the file already hold what the parser read, and
+    typing them again could change a line that the input leaves alone.
+    """
+    if not isinstance(block, Mapping) or not isinstance(block.get("methods"), list):
+        return block
+    methods = []
+    for method in block["methods"]:
+        if isinstance(method, Mapping):
+            method = dict(method)
+            if "value" in method:
+                method["value"] = _typed(method["value"])
+            if isinstance(method.get("params"), Mapping):
+                method["params"] = {key: _typed(value) for key, value in method["params"].items()}
+        methods.append(method)
+    return {**block, "methods": methods}
 
 
 def _written_methods(entry: Config) -> list[tuple[Tree, dict]]:
@@ -604,16 +627,16 @@ def _written_methods(entry: Config) -> list[tuple[Tree, dict]]:
 
 
 def _normalise_methods(methods: list) -> list[dict]:
-    """Coerce YAML values to field-table types and keep the methods in positional order."""
+    """Lay out the methods as `_written_methods` reads them, in positional order."""
     result = []
     has_params = {}
     for method in methods:
         key, params = str(method["key"]).lower(), method.get("params") or {}
         if has_params.setdefault(key, bool(params)) != bool(params):
             raise ValueError(f"'{key}' is both a method with parameters and one without")
-        row = {"key": key, "value": _typed(method["value"])}
+        row = {"key": key, "value": method["value"]}
         if params:
-            row["params"] = {k: _typed(v) for k, v in params.items()}
+            row["params"] = dict(params)
         result.append(row)
     return result
 
@@ -755,7 +778,7 @@ def _apply_field_table(config: dict, params: dict, target_file: str, directory: 
             for field_type, block in field_types.items():
                 names = tuple(name.lower() for name in (field, model, field_type))
                 spelling[(names[2], names[1], names[0])] = (field_type, model, field)
-                changes.setdefault(names[0], {}).setdefault(names[1], {})[names[2]] = block
+                changes.setdefault(names[0], {}).setdefault(names[1], {})[names[2]] = _typed_input(block)
 
     view: dict = {}
     empty_headers = set()

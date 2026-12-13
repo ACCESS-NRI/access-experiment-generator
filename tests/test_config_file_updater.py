@@ -1766,6 +1766,71 @@ def test_values_from_the_yaml_input_are_written(repo_dir):
 
 
 @pytest.mark.parametrize(
+    ("value", "written", "expected"),
+    [
+        ("12", "12", 12),
+        (" 12 ", "12", 12),
+        ("1e-6", "1e-6", 1e-6),
+        ("'12'", "'12'", "12"),
+        ("true", ".true.", True),
+        ("nan", "nan", "nan"),
+        ("Infinity", "Infinity", "Infinity"),
+        ("1_0", "1_0", "1_0"),
+        ("'REMOVE'", "REMOVE", "REMOVE"),
+        (" REMOVE ", "REMOVE", "REMOVE"),
+        ("'PRESERVE'", "PRESERVE", "PRESERVE"),
+    ],
+)
+def test_strings_from_the_yaml_input_are_read_as_the_field_manager_reads_them(repo_dir, value, written, expected):
+    """
+    A string in the YAML input, as a method's value or as one of its parameters, stands for what the same
+    text means in the file: `12` is a number and `'12'` a string, while `nan` is a string too. A marker in
+    quotes is a string as well.
+    """
+    original = (
+        '"TRACER","atmos_mod","sphum"\n  "longname", "humidity"\n  "profile_type", "fixed", "surface_value=0.25"\n'
+    )
+    methods = [{"key": "longname", "value": value}, {"params": {"surface_value": value}}]
+    updates = {"sphum": {"atmos_mod": {"TRACER": {"methods": methods}}}}
+
+    updated = _update_field_table(repo_dir, updates, text=original + "/\n")
+
+    assert updated == (
+        f'"TRACER","atmos_mod","sphum"\n  "longname", "{written}"\n'
+        f'  "profile_type", "fixed", "surface_value={written}"\n/\n'
+    )
+    entry = FieldTableParser().parse(updated)["tracer"]["atmos_mod"]["sphum"]
+    assert entry["longname"] == expected
+    assert entry["profile_type"] == [{"value": "fixed", "surface_value": expected}]
+
+
+def test_an_update_leaves_the_other_entries_as_they_are(repo_dir):
+    """
+    The methods read from the file are written back as they are: `nan`, `Infinity` or `1_0` are strings to
+    the field manager, even though Python reads them as numbers.
+    """
+    other = '"TRACER","atmos_mod","other"\n  "a", "nan"\n  "b", "1_0"\n  "c", "Infinity", "p=inf"\n/\n'
+    methods = [PRESERVED, {"key": "restart_file", "value": "new.nc"}]
+    params = {"temp": {"ocean_mod": {"prog_tracers": {"methods": methods}}}}
+
+    updated = _update_field_table(repo_dir, params, text=FIELD_TABLE + other)
+
+    assert updated == FIELD_TABLE.replace("ocean_temp_salt.res.nc", "new.nc") + other
+
+
+@pytest.mark.parametrize("block", ["REMOVE", {"methods": "REMOVE"}])
+def test_field_table_removes_an_entry(repo_dir, block):
+    updated = _update_field_table(repo_dir, {"sphum": {"atmos_mod": {"TRACER": block}}})
+
+    removed = """ "TRACER", "atmos_mod", "sphum"
+           "longname",     "specific humidity"
+       "profile_type", "fixed", "surface_value=3.e-6" /
+"""
+    assert removed in FIELD_TABLE
+    assert updated == FIELD_TABLE.replace(removed, "")
+
+
+@pytest.mark.parametrize(
     ("field", "model", "field_type"),
     [("liq_wat", "atmos_mod", "TRACER"), ("liq_wat", "new_mod", "TRACER"), ("x", "ocean_mod", "diag_tables")],
 )

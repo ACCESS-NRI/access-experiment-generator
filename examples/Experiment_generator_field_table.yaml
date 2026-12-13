@@ -21,7 +21,7 @@ Control_Experiment:
             - key: restart_file  # change restart_file with ocean_temp_salt2.res.nc
               value: ocean_temp_salt2.res.nc
             - key: ppm_hlimiter # change ppm_hlimiter to 4
-              value: 4
+              value: 4 # or "4", as the field manager reads `"4"` in the file; "'4'" would be the string 4
             # the leftover lines will be preserved automatically
             # such as "ppm_vlimiter", "3" will be kept
     sphum:
