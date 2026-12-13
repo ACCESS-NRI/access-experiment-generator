@@ -632,7 +632,7 @@ def test_namelist_baseline_save_failure_leaves_file_and_state_intact(repo_dir):
     state = baseline.copy()
 
     with (
-        patch("experiment_generator.config_file_updater.json.dumps", side_effect=TypeError("unsupported value")),
+        patch("experiment_generator.config_file_updater.dumps_state", side_effect=TypeError("unsupported value")),
         pytest.raises(ValueError, match="input.nml: cannot save the positional baseline as JSON"),
     ):
         ConfigFileUpdater(repo_dir).update_params({"grp": {"v": [REMOVED, PRESERVED]}}, filename, state=state)
@@ -825,6 +825,23 @@ def test_namelist_complex_values_from_fortran_text(repo_dir):
     assert parsed["grp"]["c"] == 5 - 6j
     assert parsed["grp"]["cs"] == [5 + 6j, 7 + 8j, 9 + 0j]
     assert "! a complex" in (repo_dir / "input.nml").read_text()
+
+
+def test_namelist_complex_list_keeps_its_positions_across_a_rerun(repo_dir):
+    """
+    The baseline of a positional edit is saved as JSON, which has no complex numbers, and read back as them.
+    """
+    _write(repo_dir, "input.nml", "&grp\n  c = (1.0, 2.0), (3.0, 4.0), (5.0, 6.0)\n/\n")
+    store = RemoveStateStore(repo_dir)
+    updater = ConfigFileUpdater(repo_dir)
+
+    for _ in range(2):
+        state = store.load_state("perturb")
+        updater.update_params({"grp": {"c": [REMOVED, PRESERVED, PRESERVED]}}, "input.nml", state=state)
+        store.save_state("perturb", state)
+        assert _read(repo_dir, "input.nml")["grp"]["c"] == [3 + 4j, 5 + 6j]
+
+    assert store.load_state("perturb") == {"input.nml.grp.c::BASE": [1 + 2j, 3 + 4j, 5 + 6j]}
 
 
 @pytest.mark.parametrize(

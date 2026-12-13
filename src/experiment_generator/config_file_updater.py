@@ -29,7 +29,6 @@ A YAML null (~ or null) in the plan is only written to YAML files. Every other f
 format has its own idea of a key with no value, and REMOVE and PRESERVE say what is meant instead.
 """
 
-import json
 import math
 import os
 import re
@@ -63,6 +62,7 @@ from lark import Tree
 from lark.exceptions import UnexpectedInput
 
 from .common_var import PRESERVED, REMOVED, _is_preserved_str, _is_removed_str, _LiteralString
+from .state_store import dumps_state
 from .utils import update_config_entries
 
 # A part of a parsed file, the changes to merge into it, and the path to report them under
@@ -952,7 +952,7 @@ class ConfigFileUpdater:
 
         if saved_state is not None:
             try:
-                json.dumps(state)
+                dumps_state(state)
             except TypeError as err:
                 raise ValueError(f"\n -- {filename}: cannot save the positional baseline as JSON: {err}") from err
 

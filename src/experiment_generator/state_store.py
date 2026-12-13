@@ -3,6 +3,43 @@ from dataclasses import dataclass
 from pathlib import Path
 from .common_var import REMOVE_STATE_DIR
 
+# JSON has no complex numbers, which a namelist can hold, so the state writes one as an object with this
+# key alone, holding its real and imaginary parts
+_COMPLEX = "__complex__"
+
+
+def _encode(value):
+    """
+    Write a complex number as an object that `_decode` reads back.
+    """
+    if isinstance(value, complex):
+        return {_COMPLEX: [value.real, value.imag]}
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
+def _decode(obj: dict):
+    """
+    Read back an object written by `_encode`, and leave any other object as it is.
+    """
+    if obj.keys() == {_COMPLEX}:
+        real, imag = obj[_COMPLEX]
+        return complex(real, imag)
+    return obj
+
+
+def dumps_state(state: dict, **kwargs) -> str:
+    """
+    Write the state as JSON, including the complex numbers in it.
+    """
+    return json.dumps(state, default=_encode, **kwargs)
+
+
+def loads_state(text: str) -> dict:
+    """
+    Read the state from JSON written by `dumps_state`.
+    """
+    return json.loads(text, object_hook=_decode)
+
 
 @dataclass
 class RemoveStateStore:
@@ -35,11 +72,11 @@ class RemoveStateStore:
         fpath = self.state_path(branch_name)
         if not fpath.exists():
             return {}
-        return json.loads(fpath.read_text())
+        return loads_state(fpath.read_text())
 
     def save_state(self, branch_name: str, state: dict) -> None:
         """
         Save state for a given branch to a file.
         """
         fpath = self.state_path(branch_name)
-        fpath.write_text(json.dumps(state, indent=2))
+        fpath.write_text(dumps_state(state, indent=2))
