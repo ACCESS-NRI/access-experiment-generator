@@ -196,21 +196,56 @@ def _holds_strings(current) -> bool:
     return isinstance(current, str)
 
 
+# The values a namelist holds besides strings: numbers, logicals (a bool is an int) and complex numbers
+_NUMERIC = (int, float, complex)
+
+
+def _holds_numbers(current) -> bool:
+    """
+    Whether the value in the file is a number, a logical or a complex number, or a list of them, which
+    may have unset positions.
+    """
+    if isinstance(current, list):
+        return any(item is not None for item in current) and all(
+            item is None or isinstance(item, _NUMERIC) for item in current
+        )
+    return isinstance(current, _NUMERIC)
+
+
 def _parse_numeric_fortran_text(text: str):
-    """Use the namelist grammar for numeric forms such as blank-separated arrays."""
+    """
+    Read numeric Fortran text, such as a blank-separated array or a complex constant, with the namelist
+    grammar.
+
+    Returns None if the text is not one or more numbers, logicals or complex numbers.
+    """
     if any(delimiter in text for delimiter in "&$/="):
-        return text  # This is the right-hand side of one assignment.
+        return None  # The text is more than the right-hand side of one assignment.
 
     try:
         config = FortranNMLParser().parse(f"&values\n  value = {text}\n/\n")
     except UnexpectedInput:
-        return text
+        return None
 
-    value = config.get("values", {}).get("value", text)
-    numeric = (int, float)
-    if isinstance(value, list) and all(item is None or isinstance(item, numeric) for item in value):
+    value = config.get("values", {}).get("value")
+    if isinstance(value, list) and all(item is None or isinstance(item, _NUMERIC) for item in value):
         return list(value)
-    return value if isinstance(value, numeric) else text
+    return value if isinstance(value, _NUMERIC) else None
+
+
+def _numeric_or_text(text: str, current):
+    """
+    The value(s) of Fortran text that is not a list of constants, or else the text itself.
+
+    Where the file holds numbers, the text must spell numbers too: written as a string, it would leave a
+    file that the model cannot read.
+    """
+    value = _parse_numeric_fortran_text(text)
+    if value is not None:
+        return value
+    if _holds_numbers(current):
+        raise ValueError(f"{text!r} is not a Fortran value of the type in the file, which holds {current!r}")
+    return text
 
 
 def _from_fortran_text(value, current=None):
@@ -226,9 +261,11 @@ def _from_fortran_text(value, current=None):
 
     `current`, the value in the file, tells a string from a number: where the file holds a string,
     unquoted text is that string (e.g. `001`), and where it holds a list of strings, unquoted items are
-    strings (e.g. `m, d, x`). Elsewhere, e.g. for a new variable, numbers and logicals are converted.
+    strings (e.g. `m, d, x`). Elsewhere, e.g. for a new variable, numbers, logicals and complex numbers
+    are converted, and other text is a string. Where the file holds numbers, logicals or complex
+    numbers, text that is none of them raises ValueError.
     """
-    if not isinstance(value, str):
+    if not isinstance(value, str) or _is_removed_str(value) or _is_preserved_str(value):
         return value
     as_string = _holds_strings(current)
     items = _split_fortran_list(value)
@@ -257,7 +294,7 @@ def _from_fortran_text(value, current=None):
         else:
             is_constant, constant = _fortran_constant(item, as_string)
             if not is_constant:
-                return _parse_numeric_fortran_text(value)
+                return _numeric_or_text(value, current)
         constants.extend([constant] * count)
     return constants[0] if len(constants) == 1 else constants
 
@@ -301,7 +338,12 @@ def _prepare_namelist(config: dict, params: dict, target_file: str, directory: P
             )
 
         group = config.get(group_name) or {}
-        changes = {var: _from_fortran_text(value, group.get(var)) for var, value in group_value.items()}
+        changes = {}
+        for var, value in group_value.items():
+            try:
+                changes[var] = _from_fortran_text(value, group.get(var))
+            except ValueError as err:
+                raise ValueError(f"\n -- {target_file}.{group_name}.{var}: {err}") from err
 
         # `turning_angle` is never written itself: in CICE namelists, it sets cosw and sinw instead
         if group_name.lower() == "dynamics_nml":

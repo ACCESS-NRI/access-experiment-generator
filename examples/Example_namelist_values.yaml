@@ -8,6 +8,8 @@
 # - Fortran text, as in the namelist itself, in quotes: "0,0,86400", "'slenderX1'", ".true.".
 #   Where the file holds a string, the text is that string, with or without its quotes, and
 #   where it holds a list of strings, "m, d, x" is a list of three strings.
+#   Where it holds numbers, logicals or complex numbers ("(1.0, -2.0)"), the text must spell
+#   values of that kind: other text, e.g. "1.O", is refused, and the file is left as it is.
 # Either way, the namelist is written in its own notation: a list as `0, 0, 86400`, `true`
 # as `.true.`, and a string in the quotes the file already uses ('...' or "...").
 #

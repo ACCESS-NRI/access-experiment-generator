@@ -750,6 +750,8 @@ def test_namelist_shorter_list_with_markers_keeps_the_tail(repo_dir):
         ("INPUT/file.nc", "INPUT/file.nc"),
         ("a, b", "a, b"),
         ("1 + invalid", "1 + invalid"),
+        ("(5.0, 6.0)", 5 + 6j),
+        ("(1, 2), (3, 4)", [1 + 2j, 3 + 4j]),
         ("REMOVE", "REMOVE"),
         (5, 5),
         (["'a'"], ["'a'"]),
@@ -775,10 +777,54 @@ def test_from_fortran_text(value, expected):
         ("001", -1, 1),
         ("001", None, 1),
         ("30, 20", [48, 40], [30, 20]),
+        ("(5.0, 6.0)", 1 + 2j, 5 + 6j),
+        # a marker is not Fortran text, whatever the file holds
+        ("REMOVE", 1.0, "REMOVE"),
+        ("PRESERVE", [1, 2], "PRESERVE"),
+        # text that is no number is a string where the file holds none
+        ("a b", [None, None], "a b"),
     ],
 )
 def test_from_fortran_text_follows_the_type_in_the_file(value, current, expected):
     assert _from_fortran_text(value, current) == expected
+
+
+@pytest.mark.parametrize(
+    ("before", "value"),
+    [
+        ("1.0", "1.O"),
+        ("1, 2", "1, two"),
+        (".true.", "yes"),
+        ("(1.0, 2.0)", "(1.0, 2.0"),
+        ("1, , 3", "a b"),
+        ("1.0", "2.0 / 3"),
+    ],
+)
+def test_namelist_refuses_text_that_is_no_value_of_the_type_in_the_file(repo_dir, before, value):
+    """
+    Written as a string over a number, a logical or a complex number, the text would leave a file that the
+    model cannot read.
+    """
+    original = f"&grp\n  v = {before}\n/\n"
+    path = _write(repo_dir, "input.nml", original)
+
+    with pytest.raises(ValueError, match=r"input\.nml\.grp\.v: .* is not a Fortran value of the type in the file"):
+        ConfigFileUpdater(repo_dir).update_params({"grp": {"v": value}}, "input.nml")
+
+    assert path.read_text() == original
+
+
+def test_namelist_complex_values_from_fortran_text(repo_dir):
+    _write(repo_dir, "input.nml", "&grp\n  c = (1.0, 2.0)  ! a complex\n  cs = (1.0, 2.0), (3.0, 4.0)\n/\n")
+
+    ConfigFileUpdater(repo_dir).update_params(
+        {"grp": {"c": "(5.0, -6.0)", "cs": "(5.0, 6.0), (7.0, 8.0), (9.0, 0.0)"}}, "input.nml"
+    )
+
+    parsed = _read(repo_dir, "input.nml")
+    assert parsed["grp"]["c"] == 5 - 6j
+    assert parsed["grp"]["cs"] == [5 + 6j, 7 + 8j, 9 + 0j]
+    assert "! a complex" in (repo_dir / "input.nml").read_text()
 
 
 @pytest.mark.parametrize(
