@@ -1411,6 +1411,38 @@ def test_runseq_block_replaces_the_whole_sequence(repo_dir):
     assert path.read_text() == "runSeq::\n@1.0\n  MED do_something2\n  OCN\n@\n::\n"
 
 
+@pytest.mark.parametrize("cpl_dt", [1800, [1800]])
+def test_runseq_block_and_cpl_dt_together_are_refused(repo_dir, cpl_dt):
+    path = _write(repo_dir, "nuopc.runseq", RUNSEQ)
+
+    with pytest.raises(ValueError, match="nuopc.runseq: give either runseq_block or cpl_dt, not both"):
+        ConfigFileUpdater(repo_dir).update_params(
+            {"runseq_block": "@3600\n  OCN\n@\n", "cpl_dt": cpl_dt}, "nuopc.runseq"
+        )
+
+    assert path.read_text() == RUNSEQ
+
+
+def test_runseq_block_with_cpl_dt_preserved(repo_dir):
+    _write(repo_dir, "nuopc.runseq", RUNSEQ)
+
+    ConfigFileUpdater(repo_dir).update_params(
+        {"runseq_block": "@3600\n  OCN\n@\n", "cpl_dt": [PRESERVED]}, "nuopc.runseq"
+    )
+
+    assert [line.strip() for line in _read(repo_dir, "nuopc.runseq")["runSeq"]] == ["@3600", "OCN", "@"]
+
+
+@pytest.mark.parametrize("block", ["", "@1\n"])
+def test_runseq_block_of_less_than_two_lines_is_refused(repo_dir, block):
+    path = _write(repo_dir, "nuopc.runseq", RUNSEQ)
+
+    with pytest.raises(ValueError, match="nuopc.runseq: runseq_block must have at least two lines"):
+        ConfigFileUpdater(repo_dir).update_params({"runseq_block": block}, "nuopc.runseq")
+
+    assert path.read_text() == RUNSEQ
+
+
 def test_runseq_block_must_be_text(repo_dir):
     path = _write(repo_dir, "nuopc.runseq", RUNSEQ)
 
@@ -1418,16 +1450,6 @@ def test_runseq_block_must_be_text(repo_dir):
         ConfigFileUpdater(repo_dir).update_params({"runseq_block": 1800}, "nuopc.runseq")
 
     assert path.read_text() == RUNSEQ
-
-
-def test_runseq_block_of_one_line_is_refused(repo_dir):
-    text = "runSeq::\n@1100\n  MED do_something\n@\n::\n"
-    path = _write(repo_dir, "nuopc.runseq", text)
-
-    with pytest.raises(ValueError, match="at least two lines"):
-        ConfigFileUpdater(repo_dir).update_params({"runseq_block": "@1\n"}, "nuopc.runseq")
-
-    assert path.read_text() == text
 
 
 # --- field_table ---

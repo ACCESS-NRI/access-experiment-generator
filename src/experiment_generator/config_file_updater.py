@@ -571,25 +571,31 @@ _RUNSEQ_PARAMS = ("cpl_dt", "runseq_block")
 
 def _apply_runseq(config: dict, params: dict, target_file: str, directory: Path, state: dict | None) -> None:
     """
-    Replace the whole run sequence by `runseq_block`, or else the first time loop by `@<cpl_dt>`.
+    Replace the whole run sequence by `runseq_block`, or the first time loop by `@<cpl_dt>`.
 
-    Nothing changes when neither is given, e.g. for a branch whose `cpl_dt` is PRESERVE.
+    Only one of them can be given, as a `runseq_block` has time loops of its own. Nothing changes when
+    neither is given, e.g. for a branch whose `cpl_dt` is PRESERVE.
     """
     unknown = [key for key in params if key not in _RUNSEQ_PARAMS]
     if unknown:
         raise ValueError(f"\n -- {target_file}: unknown parameters {unknown}, only {list(_RUNSEQ_PARAMS)} can be set")
 
-    runseq_block = _unwrap_broadcast(params.get("runseq_block"))
-    if runseq_block and not _is_preserved_str(runseq_block):
+    runseq_block = _unwrap_broadcast(params.get("runseq_block", PRESERVED))
+    cpl_dt = _unwrap_broadcast(params.get("cpl_dt", PRESERVED))
+    if not _is_preserved_str(runseq_block):
+        if not _is_preserved_str(cpl_dt):
+            raise ValueError(
+                f"\n -- {target_file}: give either runseq_block or cpl_dt, not both, as the time loops of "
+                "a runseq_block are its own"
+            )
         if not isinstance(runseq_block, str):
             raise ValueError(f"\n -- {target_file}: runseq_block must be text")
         lines = [line.strip() for line in runseq_block.splitlines() if line.strip()]
         if len(lines) < 2:
-            raise ValueError("runseq_block must have at least two lines")
+            raise ValueError(f"\n -- {target_file}: runseq_block must have at least two lines")
         config["runSeq"] = lines
         return
 
-    cpl_dt = _unwrap_broadcast(params.get("cpl_dt", PRESERVED))
     if _is_preserved_str(cpl_dt):
         return
     # the new line has to be a time loop itself, so REMOVE or a negative value are refused
