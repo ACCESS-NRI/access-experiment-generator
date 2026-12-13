@@ -703,11 +703,25 @@ def _written_methods(entry: Config) -> list[tuple[Tree, dict]]:
 
 
 def _normalise_methods(methods: list) -> list[dict]:
-    """Lay out the methods as `_written_methods` reads them, in positional order."""
+    """
+    Lay out the methods as `_written_methods` reads them, in positional order.
+
+    Raises ValueError for a method that is not a mapping with a key and a value, e.g. a bare string or a
+    method whose value is REMOVE.
+    """
+    if not isinstance(methods, list):
+        raise ValueError(f"the methods must be a list, not {methods!r}")
     result = []
     has_params = {}
-    for method in methods:
+    for number, method in enumerate(methods, start=1):
+        if not isinstance(method, Mapping) or "key" not in method or "value" not in method:
+            raise ValueError(
+                f"method {number} must be a mapping with a key and a value, not {method!r}: to remove a method, "
+                "put REMOVE in its place in the list"
+            )
         key, params = str(method["key"]).lower(), method.get("params") or {}
+        if not isinstance(params, Mapping):
+            raise ValueError(f"the params of method {number} must be a mapping, not {params!r}")
         if has_params.setdefault(key, bool(params)) != bool(params):
             raise ValueError(f"'{key}' is both a method with parameters and one without")
         row = {"key": key, "value": method["value"]}
@@ -852,6 +866,11 @@ def _apply_field_table(config: dict, params: dict, target_file: str, directory: 
     for field, models in params.items():
         for model, field_types in models.items():
             for field_type, block in field_types.items():
+                if not (isinstance(block, Mapping) or _is_removed_str(block) or _is_preserved_str(block)):
+                    raise ValueError(
+                        f"\n -- {target_file}: {field_type}, {model}, {field}: the entry must be a mapping, as "
+                        f"{{methods: [...]}}, or REMOVE or PRESERVE, not {block!r}"
+                    )
                 names = tuple(name.lower() for name in (field, model, field_type))
                 spelling[(names[2], names[1], names[0])] = (field_type, model, field)
                 changes.setdefault(names[0], {}).setdefault(names[1], {})[names[2]] = _typed_input(block)
@@ -869,12 +888,14 @@ def _apply_field_table(config: dict, params: dict, target_file: str, directory: 
     update_config_entries(view, changes, pop_key=True, path=target_file, state=state)
     prune_empty_field_table_config(view, keep_empty=empty_headers)
 
-    wanted = {
-        (field_type, model, field): _normalise_methods(block["methods"])
-        for field, models in view.items()
-        for model, field_types in models.items()
-        for field_type, block in field_types.items()
-    }
+    wanted = {}
+    for field, models in view.items():
+        for model, field_types in models.items():
+            for field_type, block in field_types.items():
+                try:
+                    wanted[(field_type, model, field)] = _normalise_methods(block["methods"])
+                except ValueError as err:
+                    raise ValueError(f"\n -- {target_file}: {field_type}, {model}, {field}: {err}") from err
     _sync(config, wanted, spelling)
 
 

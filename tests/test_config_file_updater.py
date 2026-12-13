@@ -1,6 +1,7 @@
 import errno
 import json
 import math
+import re
 from pathlib import Path
 from stat import S_IMODE
 from textwrap import dedent
@@ -2019,5 +2020,49 @@ def test_a_method_with_and_without_parameters_is_refused(repo_dir):
     params = {"new": {"ocean_mod": {"prog_tracers": {"methods": methods}}}}
     methods.insert(0, {"key": "a", "value": "z", "params": {"p": 2}})
 
-    with pytest.raises(ValueError, match="both a method with parameters and one without"):
+    with pytest.raises(ValueError, match="prog_tracers, ocean_mod, new: 'a' is both a method with parameters and one"):
         _update_field_table(repo_dir, params)
+
+
+@pytest.mark.parametrize(
+    ("block", "message"),
+    [
+        ({"methods": [PRESERVED, "new.nc"]}, "method 2 must be a mapping with a key and a value, not 'new.nc'"),
+        (
+            {"methods": [PRESERVED, {"key": "restart_file", "value": REMOVED}]},
+            "method 2 must be a mapping with a key and a value, not {'key': 'restart_file'}: to remove a method, put",
+        ),
+        ({"methods": [PRESERVED, PRESERVED, {"value": "x"}]}, "method 3 must be a mapping with a key and a value"),
+        (
+            {"methods": [PRESERVED, PRESERVED, {"key": "a", "value": "b", "params": [1]}]},
+            "the params of method 3 must be",
+        ),
+        ({"methods": "x"}, "the methods must be a list, not 'x'"),
+    ],
+)
+def test_field_table_malformed_methods_are_refused(repo_dir, block, message):
+    """
+    The error names the file and the entry, and the file is left as it is.
+    """
+    path = _write(repo_dir, "field_table", FIELD_TABLE)
+
+    with pytest.raises(ValueError, match=rf"field_table: prog_tracers, ocean_mod, temp: {re.escape(message)}"):
+        ConfigFileUpdater(repo_dir).update_params({"temp": {"ocean_mod": {"prog_tracers": block}}}, "field_table")
+
+    assert path.read_text() == FIELD_TABLE
+
+
+def test_field_table_preserved_entry_is_left_as_it_is(repo_dir):
+    updated = _update_field_table(repo_dir, {"sphum": {"atmos_mod": {"TRACER": PRESERVED}}})
+
+    assert updated == FIELD_TABLE
+
+
+@pytest.mark.parametrize("block", [5, [{"key": "a", "value": "b"}]])
+def test_field_table_entry_that_is_no_mapping_is_refused(repo_dir, block):
+    path = _write(repo_dir, "field_table", FIELD_TABLE)
+
+    with pytest.raises(ValueError, match="field_table: TRACER, atmos_mod, sphum: the entry must be a mapping"):
+        ConfigFileUpdater(repo_dir).update_params({"sphum": {"atmos_mod": {"TRACER": block}}}, "field_table")
+
+    assert path.read_text() == FIELD_TABLE
