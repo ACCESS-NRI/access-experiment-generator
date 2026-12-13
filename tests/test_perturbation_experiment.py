@@ -560,23 +560,84 @@ def test_apply_updates_strips_preserve_top_level_sets_empty_dict(tmp_repo_dir, i
     ]
 
 
-def test_apply_updates_hits_namelists_and_unknown_file(tmp_repo_dir, indata, patch_updaters):
+def test_apply_updates_hits_namelists(tmp_repo_dir, indata, patch_updaters):
     config_file_recorder = patch_updaters
     expt = pert_exp.PerturbationExperiment(directory=tmp_repo_dir, indata=indata)
 
-    state = {}
-    expt._apply_updates(
-        {
-            "namelists": {"grp": {"x": 1}},  # basename == "namelists" -> namelist parser
-            "weird.unknown": {"a": 1},  # no branch matches -> fallthrough path
-        },
-        state=state,
+    # basename == "namelists" -> namelist parser
+    expt._apply_updates({"namelists": {"grp": {"x": 1}}}, state={})
+
+    assert config_file_recorder.calls == [("update_params", {"grp": {"x": 1}}, "namelists")]
+
+
+def test_apply_updates_refuses_a_file_without_parser_before_any_change(tmp_repo_dir, indata, patch_updaters):
+    config_file_recorder = patch_updaters
+    expt = pert_exp.PerturbationExperiment(directory=tmp_repo_dir, indata=indata)
+
+    with pytest.raises(ValueError, match="No parser available for weird.unknown, config.yml, so nothing can be"):
+        expt._apply_updates(
+            {"namelists": {"grp": {"x": 1}}, "weird.unknown": {"a": 1}, "config.yml": {"queue": "express"}},
+            state={},
+        )
+
+    assert config_file_recorder.calls == []
+
+
+@pytest.mark.parametrize(
+    ("control_block", "message"),
+    [
+        ({"config.yaml": {"queue": "express"}, "MOM_Input": {"DT": 1}}, "No parser available for MOM_Input"),
+        ({"config.yaml": {"queue": "express"}, "ice/ice_in": {"g": {"x": 1}}}, "ice/ice_in: not in the repository"),
+    ],
+)
+def test_manage_control_expt_refuses_a_file_it_cannot_change(
+    tmp_repo_dir, indata, patch_git, patch_updaters, checkout_recorder, control_block, message
+):
+    """
+    A file of the YAML input that no parser reads, or that is not in the repository, is refused before
+    anything changes.
+    """
+    patch_git.repo.branches = [DummyBranch(indata["control_branch_name"])]
+    expt = pert_exp.PerturbationExperiment(
+        directory=tmp_repo_dir, indata={**indata, "Control_Experiment": control_block}
     )
 
-    # only the "namelists" one should reach the updater
-    assert config_file_recorder.calls == [
-        ("update_params", {"grp": {"x": 1}}, "namelists"),
-    ]
+    with pytest.raises(ValueError, match=message):
+        expt.manage_control_expt()
+
+    assert patch_updaters.calls == []
+    assert patch_git.commits == []
+
+
+def test_manage_control_expt_skips_a_file_without_changes(tmp_repo_dir, indata, patch_git, patch_updaters):
+    control_block = {"config.yaml": {"queue": "express"}, "absent.yaml": {}}
+    expt = pert_exp.PerturbationExperiment(
+        directory=tmp_repo_dir, indata={**indata, "Control_Experiment": control_block}
+    )
+
+    expt.manage_control_expt()
+
+    assert patch_updaters.calls == [("update_params", {"queue": "express"}, "config.yaml")]
+
+
+def test_manage_perturb_expt_refuses_a_file_without_parser_before_any_branch(
+    tmp_repo_dir, indata, patch_git, patch_updaters, checkout_recorder
+):
+    patch_git.repo.branches = []
+    perturb_block = {
+        "block1": {"branches": ["perturb_1"], "config.yaml": {"queue": "express"}},
+        "block2": {"branches": ["perturb_2"], "ocean/MOM_override": {"DT": 1}},
+    }
+    expt = pert_exp.PerturbationExperiment(
+        directory=tmp_repo_dir, indata={**indata, "Perturbation_Experiment": perturb_block}
+    )
+
+    with pytest.raises(ValueError, match="No parser available for ocean/MOM_override, so nothing can be changed"):
+        expt.manage_perturb_expt()
+
+    assert checkout_recorder == []
+    assert patch_updaters.calls == []
+    assert patch_git.commits == []
 
 
 def test_manage_control_expt_control_branch_missing_does_not_checkout(

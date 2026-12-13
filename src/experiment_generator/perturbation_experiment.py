@@ -12,6 +12,19 @@ from .utils import _strip_preserved
 from .state_store import RemoveStateStore
 
 
+def _refuse_files_without_parser(filenames) -> None:
+    """
+    Refuse the files in the YAML input that no parser reads, e.g. a misspelt `MOM_Input` or a `config.yml`:
+    nothing could be changed in them.
+    """
+    unknown = [str(filename) for filename in filenames if ConfigFileUpdater.parser_for(str(filename)) is None]
+    if unknown:
+        raise ValueError(
+            f"\n -- No parser available for {', '.join(unknown)}, so nothing can be changed in "
+            f"{'these files' if len(unknown) > 1 else 'this file'}: check the file names in the YAML input"
+        )
+
+
 @dataclass
 class ExperimentDefinition:
     """
@@ -52,14 +65,14 @@ class PerturbationExperiment(BaseExperiment):
         """
         Apply a dict of `{filename: parameters}` to different config files.
         """
+        _refuse_files_without_parser(file_params)
         for filename, params in file_params.items():
             # strip "PRESERVE" markers first, so that the updaters only see the changes to make
             should_apply, params = _strip_preserved(params)
             if not should_apply:
                 params = {}
 
-            if ConfigFileUpdater.parser_for(filename) is not None:
-                self.configfileupdater.update_params(params, filename, state=state)
+            self.configfileupdater.update_params(params, filename, state=state)
 
     def _run_checkout(self, **kwargs) -> None:
         """
@@ -98,6 +111,7 @@ class PerturbationExperiment(BaseExperiment):
                 UserWarning,
             )
             return
+        _refuse_files_without_parser(control_data)
 
         # Ensure we are on the control branch
         branch_names = {i.name for i in self.gitrepository.repo.branches}
@@ -106,16 +120,16 @@ class PerturbationExperiment(BaseExperiment):
 
         state = self.state_store.load_state(self.control_branch_name)
 
-        # Walk the repo, skipping un-interesting dirs
-        exclude_dirs = {".git", ".github", "testing", "docs"}
-        for file in self.directory.rglob("*"):
-            if any(part in exclude_dirs for part in file.parts):
-                continue
-            rel_path = file.relative_to(self.directory)
-            # eg, ice/cice_in.nml or ice_in.nml
-            yaml_data = control_data.get(str(rel_path))
-            if yaml_data:
-                self._apply_updates({str(rel_path): yaml_data}, state=state)
+        # e.g. ice/cice_in.nml or ice_in, relative to the experiment directory
+        file_params = {filename: params for filename, params in control_data.items() if params}
+        missing = [filename for filename in file_params if not (self.directory / filename).is_file()]
+        if missing:
+            raise ValueError(
+                f"\n -- {', '.join(missing)}: not in the repository, so nothing can be changed in "
+                f"{'these files' if len(missing) > 1 else 'this file'}: check the file names in the YAML input"
+            )
+        for filename, params in file_params.items():
+            self._apply_updates({filename: params}, state=state)
 
         # save state after updates
         self.state_store.save_state(self.control_branch_name, state)
@@ -147,6 +161,8 @@ class PerturbationExperiment(BaseExperiment):
 
         # collect all experiment definitions as a flat list
         experiment_definitions = self._collect_experiment_definitions(namelists)
+        # before any branch is set up
+        _refuse_files_without_parser(dict.fromkeys(name for d in experiment_definitions for name in d.file_params))
 
         # check local branches
         local_branches = self.gitrepository.local_branches_dict()
