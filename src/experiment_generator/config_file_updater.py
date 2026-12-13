@@ -16,6 +16,8 @@ says which part of it to merge which changes into:
  - Fortran namelists: each group is merged on its own, so that a group left empty stays in the file for
    the model to read; CICE's `turning_angle` is converted to `cosw`/`sinw`; and a string written in
    Fortran syntax is converted to the values it stands for.
+ - `nuopc.runconfig`: each block (e.g. `ALLCOMP_attributes::`) is merged on its own, so that a block left
+   empty stays in the file for NUOPC to read.
  - `MOM_input`: a parameter given at the top level that the file only has in a block is refused.
  - `atmosphere/forcing.json`: each field is looked up in `inputs`, and its perturbations validated.
 
@@ -362,6 +364,26 @@ def _prepare_namelist(config: dict, params: dict, target_file: str, directory: P
         targets.append((config[group_name], changes, f"{target_file}.{group_name}"))
 
     return targets
+
+
+# --- nuopc.runconfig ---
+
+
+def _prepare_runconfig(config: dict, params: dict, target_file: str, directory: Path) -> list[MergeTarget]:
+    """
+    Merge the changes to each block of the file (e.g. `ALLCOMP_attributes::`) on its own.
+
+    A block is never removed for losing its last attribute, as NUOPC expects to find the blocks it reads.
+    The other changes, a block not in the file yet included, are merged at the top level.
+    """
+    top_level = {}
+    targets = []
+    for key, value in params.items():
+        if isinstance(value, dict) and isinstance(config.get(key), dict):
+            targets.append((config[key], value, f"{target_file}.{key}"))
+        else:
+            top_level[key] = value
+    return [(config, top_level, target_file), *targets]
 
 
 # --- MOM_input ---
@@ -865,7 +887,7 @@ def _is_namelist(filename: str) -> bool:
 _FORMATS = (
     _Format(_is_namelist, FortranNMLParser, _prepare_namelist),
     _Format(lambda filename: filename.endswith(".yaml"), YAMLParser, _prepare_yaml, accepts_none=True),
-    _Format(lambda filename: filename == "nuopc.runconfig", NUOPCParser),
+    _Format(lambda filename: filename == "nuopc.runconfig", NUOPCParser, _prepare_runconfig),
     _Format(lambda filename: filename == "MOM_input", MOM6InputParser, _prepare_mom_input),
     _Format(lambda filename: filename == "atmosphere/forcing.json", JSONParser, _prepare_forcing),
     _Format(lambda filename: filename == "nuopc.runseq", NUOPCRunSeqParser, apply=_apply_runseq),

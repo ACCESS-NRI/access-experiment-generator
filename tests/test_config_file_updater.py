@@ -367,6 +367,28 @@ def test_nuopc_set_and_remove(repo_dir):
     assert "pio_blocksize" not in _read(repo_dir, "nuopc.runconfig")["DRIVER_attributes"]
 
 
+def test_nuopc_block_left_empty_stays_in_the_file(repo_dir):
+    """
+    NUOPC expects to find the blocks it reads, so removing the last attribute of one keeps its header.
+    """
+    path = _write(repo_dir, "nuopc.runconfig", "DT: 900.0\nALLCOMP_attributes::\n  ocn_cpl_dt = 3600 # s\n::\n")
+
+    ConfigFileUpdater(repo_dir).update_params(
+        {"DT": 1800.0, "ALLCOMP_attributes": {"ocn_cpl_dt": "REMOVE"}, "NEW_attributes": {"x": 1}},
+        "nuopc.runconfig",
+    )
+
+    assert path.read_text() == "DT: 1800.0\nALLCOMP_attributes::\n::\n" + "NEW_attributes::\n  x = 1\n::\n"
+
+
+def test_nuopc_block_can_be_removed_as_a_whole(repo_dir):
+    path = _write(repo_dir, "nuopc.runconfig", "DT: 900.0\nALLCOMP_attributes::\n  ocn_cpl_dt = 3600\n::\n")
+
+    ConfigFileUpdater(repo_dir).update_params({"ALLCOMP_attributes": "REMOVE"}, "nuopc.runconfig")
+
+    assert path.read_text() == "DT: 900.0\n"
+
+
 # --- config.yaml ---
 
 
