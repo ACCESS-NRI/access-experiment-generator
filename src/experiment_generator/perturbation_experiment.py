@@ -242,7 +242,7 @@ class PerturbationExperiment(BaseExperiment):
          - list of lists:
             - if outer length == 1
                 - if inner is empty, drops the parent key.
-                - if inner is list of dicts, recurses for each dict.
+                - if inner contains dicts, select each dict's values for this branch in place.
                 - else applies _select_from_list to the inner list.
             - if outer length == total_exps: extracts by index.
             - else -> error (len must equal total_exps)
@@ -363,34 +363,12 @@ class PerturbationExperiment(BaseExperiment):
                         if isinstance(inner, list) and len(inner) == 0:
                             continue
 
-                        # handle mixed positional inventories, such as [PRESERVE, {input: ...}]
-                        if any(isinstance(d, Mapping) for d in inner):
-                            slots = []
-                            for i in inner:
-                                # keep markers as is
-                                if _is_removed_str(i) or _is_preserved_str(i):
-                                    slots.append(i)
-                                    continue
-
-                                # recurse into dicts
-                                if isinstance(i, Mapping):
-                                    keep_v, cleaned = _filter_value(extract(i))
-                                    slots.append(cleaned if keep_v else {})
-                                    continue
-
-                                # scalar slots
-                                slots.append(i)
-
-                        # inner is all dicts
-                        if all(isinstance(d, Mapping) for d in inner):
-                            # recurse for each dict
-                            items = []
-                            for d in inner:
-                                items.append(extract(d))
-                            result[key] = items
-                            continue
-                        # otherwise, treat as a plain list
-                        keep_v, sel = _select_from_list(inner)
+                        # Select branch-specific values even when positional markers separate
+                        # the mappings. Keep the original positions of empty slots.
+                        if not all(isinstance(item, Mapping) for item in inner):
+                            _, inner = _select_from_list(inner)
+                        result[key] = [extract(item) if isinstance(item, Mapping) else item for item in inner]
+                        continue
                     elif outer_len == total_exps:
                         keep_v, sel = _select_from_list(value[indx])
                     else:

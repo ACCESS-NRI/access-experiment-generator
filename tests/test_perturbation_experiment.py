@@ -210,6 +210,22 @@ def test_runconfig_branch_removal_and_positional_removal(tmp_repo_dir, indata, m
     assert results == expected
 
 
+@pytest.mark.parametrize(("counts", "expected"), [([240, 480], [240, 480]), (["PRESERVE", 480], [120, 480])])
+def test_mixed_submodels_selects_the_ocean_count_for_each_branch(tmp_repo_dir, indata, counts, expected):
+    path = tmp_repo_dir / "config.yaml"
+    submodels = [["PRESERVE", {"ncpus": counts}, "PRESERVE"]]
+    plan = {"case": {"branches": ["first", "second"], path.name: {"submodels": submodels}}}
+    experiment = pert_exp.PerturbationExperiment(tmp_repo_dir, indata)
+    experiment.configfileupdater = ConfigFileUpdater(tmp_repo_dir)
+    parser = ConfigFileUpdater.parser_for(path.name)
+
+    definitions = experiment._collect_experiment_definitions(plan)
+    for definition, ocean in zip(definitions, expected, strict=True):
+        path.write_text("submodels:\n  - ncpus: 1\n  - ncpus: 120\n  - ncpus: 12\n")
+        experiment._apply_updates(definition.file_params)
+        assert [model["ncpus"] for model in parser.load(path)["submodels"]] == [1, ocean, 12]
+
+
 def test_per_branch_preserve_keeps_the_original_value(tmp_repo_dir, indata):
     path = tmp_repo_dir / "config.yaml"
     original = f"jobname: {tmp_repo_dir.name}\nqueue: normal\n"
