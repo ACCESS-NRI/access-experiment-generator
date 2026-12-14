@@ -6,16 +6,24 @@ from collections.abc import Mapping  # , Sequence  # , Hashable
 from payu.branch import checkout_branch
 from .base_experiment import BaseExperiment
 from payu.git_utils import GitRepository
-from .f90nml_updater import F90NamelistUpdater
-from .config_updater import ConfigUpdater
-from .nuopc_runconfig_updater import NuopcRunConfigUpdater
-from .mom6_input_updater import Mom6InputUpdater
-from .nuopc_runseq_updater import NuopcRunseqUpdater
-from .om2_forcing_updater import Om2ForcingUpdater
-from .field_table_updater import FieldTableUpdater
+from .config_file_updater import ConfigFileUpdater, _configuration_path, _is_namelist
 from .common_var import BRANCH_KEY, _is_removed_str, _is_preserved_str, _is_seq
 from .utils import _strip_preserved
 from .state_store import RemoveStateStore
+
+
+def _validate_files(directory: Path, filenames) -> None:
+    """Check the entire batch before applying the first edit."""
+    unknown = []
+    for filename in filenames:
+        _configuration_path(directory, filename)
+        if ConfigFileUpdater.parser_for(str(filename)) is None:
+            unknown.append(str(filename))
+    if unknown:
+        raise ValueError(
+            f"\n -- No parser available for {', '.join(unknown)}, so nothing can be changed in "
+            f"{'these files' if len(unknown) > 1 else 'this file'}: check the file names in the YAML input"
+        )
 
 
 @dataclass
@@ -51,41 +59,21 @@ class PerturbationExperiment(BaseExperiment):
         # state store for managing parameter removals
         self.state_store = RemoveStateStore(self.directory)
 
-        # updater for each configuration file
-        self.f90namelistupdater = F90NamelistUpdater(directory)
-        self.configupdater = ConfigUpdater(directory)
-        self.nuopcrunconfigupdater = NuopcRunConfigUpdater(directory)
-        self.mom6inputupdater = Mom6InputUpdater(directory)
-        self.nuopcrunsequpdater = NuopcRunseqUpdater(directory)
-        self.om2forcingupdater = Om2ForcingUpdater(directory)
-        self.fieldtableupdater = FieldTableUpdater(directory)
+        # updater for every configuration file that has a parser
+        self.configfileupdater = ConfigFileUpdater(directory)
 
     def _apply_updates(self, file_params: dict[str, dict], state: dict | None = None) -> None:
         """
         Apply a dict of `{filename: parameters}` to different config files.
         """
+        _validate_files(self.directory, file_params)
         for filename, params in file_params.items():
-            # TODO: this is temporary because f90nml_updater.update_nml_params does not use
-            # update_config_entries() yet. This will be fixed as long as access-parsers implements.
+            # strip "PRESERVE" markers first, so that the updaters only see the changes to make
             should_apply, params = _strip_preserved(params)
             if not should_apply:
                 params = {}
 
-            if filename.endswith("_in") or filename.endswith(".nml") or os.path.basename(filename) == "namelists":
-                # Fortran namelist does not contain nested lists hence state store is not required here
-                self.f90namelistupdater.update_nml_params(params, filename)
-            elif filename.endswith(".yaml"):
-                self.configupdater.update_config_params(params, filename, state=state)
-            elif filename == "nuopc.runconfig":
-                self.nuopcrunconfigupdater.update_runconfig_params(params, filename, state=state)
-            elif filename == "MOM_input":
-                self.mom6inputupdater.update_mom6_params(params, filename, state=state)
-            elif filename == "nuopc.runseq":
-                self.nuopcrunsequpdater.update_nuopc_runseq(params, filename, state=state)
-            elif filename == "atmosphere/forcing.json":
-                self.om2forcingupdater.update_forcing_params(params, filename, state=state)
-            elif filename.endswith("field_table"):
-                self.fieldtableupdater.update_field_table_params(params, filename, state=state)
+            self.configfileupdater.update_params(params, filename, state=state)
 
     def _run_checkout(self, **kwargs) -> None:
         """
@@ -124,6 +112,7 @@ class PerturbationExperiment(BaseExperiment):
                 UserWarning,
             )
             return
+        _validate_files(self.directory, control_data)
 
         # Ensure we are on the control branch
         branch_names = {i.name for i in self.gitrepository.repo.branches}
@@ -132,16 +121,15 @@ class PerturbationExperiment(BaseExperiment):
 
         state = self.state_store.load_state(self.control_branch_name)
 
-        # Walk the repo, skipping un-interesting dirs
-        exclude_dirs = {".git", ".github", "testing", "docs"}
-        for file in self.directory.rglob("*"):
-            if any(part in exclude_dirs for part in file.parts):
-                continue
-            rel_path = file.relative_to(self.directory)
-            # eg, ice/cice_in.nml or ice_in.nml
-            yaml_data = control_data.get(str(rel_path))
-            if yaml_data:
-                self._apply_updates({str(rel_path): yaml_data}, state=state)
+        # e.g. ice/cice_in.nml or ice_in, relative to the experiment directory
+        file_params = {filename: params for filename, params in control_data.items() if params}
+        missing = [filename for filename in file_params if not (self.directory / filename).is_file()]
+        if missing:
+            raise ValueError(
+                f"\n -- {', '.join(missing)}: not in the repository, so nothing can be changed in "
+                f"{'these files' if len(missing) > 1 else 'this file'}: check the file names in the YAML input"
+            )
+        self._apply_updates(file_params, state=state)
 
         # save state after updates
         self.state_store.save_state(self.control_branch_name, state)
@@ -173,6 +161,9 @@ class PerturbationExperiment(BaseExperiment):
 
         # collect all experiment definitions as a flat list
         experiment_definitions = self._collect_experiment_definitions(namelists)
+        # before any branch is set up
+        filenames = dict.fromkeys(name for d in experiment_definitions for name in d.file_params)
+        _validate_files(self.directory, filenames)
 
         # check local branches
         local_branches = self.gitrepository.local_branches_dict()
@@ -216,7 +207,12 @@ class PerturbationExperiment(BaseExperiment):
             for indx, branch_name in enumerate(branch_names):
                 single_run_file_params = {}
                 for filename, param_dict in file_params_all.items():
-                    run_specific_params = self._extract_run_specific_params(param_dict, indx, total_exps)
+                    run_specific_params = self._extract_run_specific_params(
+                        param_dict,
+                        indx,
+                        total_exps,
+                        unwrap_broadcast_scalars=_is_namelist(str(filename)) or filename == "nuopc.runconfig",
+                    )
                     single_run_file_params[filename] = run_specific_params
 
                 experiment_definitions.append(
@@ -229,7 +225,9 @@ class PerturbationExperiment(BaseExperiment):
 
         return experiment_definitions
 
-    def _extract_run_specific_params(self, nested_dict: dict, indx: int, total_exps: int) -> dict:
+    def _extract_run_specific_params(
+        self, nested_dict: dict, indx: int, total_exps: int, *, unwrap_broadcast_scalars: bool = False
+    ) -> dict:
         """
         Recursively extract parameters for a specific run index from nested structures.
         It handles,
@@ -247,12 +245,14 @@ class PerturbationExperiment(BaseExperiment):
          - list of lists:
             - if outer length == 1
                 - if inner is empty, drops the parent key.
-                - if inner is list of dicts, recurses for each dict.
+                - if inner contains dicts, select each dict's values for this branch in place.
                 - else applies _select_from_list to the inner list.
             - if outer length == total_exps: extracts by index.
             - else -> error (len must equal total_exps)
          - plain list (scalars, strings):
             - if outer length == 1: broadcasts the single value to all branches.
+            - For namelists and NUOPC runconfig, a broadcast value reaches the updater as a scalar, including markers.
+              positional markers are given as a list of lists, e.g. `[[REMOVE, PRESERVE]]`.
             - if outer length == total_exps: extracts by index.
             - else -> error (len must equal total_exps)
          - other scalar / strings: broadcasts the single value to all branches.
@@ -316,11 +316,16 @@ class PerturbationExperiment(BaseExperiment):
                 return True, cleaned
             return True, cleaned
 
+        def extract(mapping):
+            return self._extract_run_specific_params(
+                mapping, indx, total_exps, unwrap_broadcast_scalars=unwrap_broadcast_scalars
+            )
+
         result = {}
         for key, value in nested_dict.items():
             # nested dictionary (Mapping)
             if isinstance(value, Mapping):
-                keep_v, cleaned = _filter_value(self._extract_run_specific_params(value, indx, total_exps))
+                keep_v, cleaned = _filter_value(extract(value))
                 if keep_v:
                     result[key] = cleaned
                 continue
@@ -334,7 +339,7 @@ class PerturbationExperiment(BaseExperiment):
                     # Clean each item first (so empties fall out)
                     cleaned_items = []
                     for item in value:
-                        keep_v, item_clean = _filter_value(self._extract_run_specific_params(item, indx, total_exps))
+                        keep_v, item_clean = _filter_value(extract(item))
                         if keep_v:
                             cleaned_items.append(item_clean)
                     if not cleaned_items:
@@ -361,36 +366,12 @@ class PerturbationExperiment(BaseExperiment):
                         if isinstance(inner, list) and len(inner) == 0:
                             continue
 
-                        # handle mixed positional inventories, such as [PRESERVE, {input: ...}]
-                        if any(isinstance(d, Mapping) for d in inner):
-                            slots = []
-                            for i in inner:
-                                # keep markers as is
-                                if _is_removed_str(i) or _is_preserved_str(i):
-                                    slots.append(i)
-                                    continue
-
-                                # recurse into dicts
-                                if isinstance(i, Mapping):
-                                    keep_v, cleaned = _filter_value(
-                                        self._extract_run_specific_params(i, indx, total_exps)
-                                    )
-                                    slots.append(cleaned if keep_v else {})
-                                    continue
-
-                                # scalar slots
-                                slots.append(i)
-
-                        # inner is all dicts
-                        if all(isinstance(d, Mapping) for d in inner):
-                            # recurse for each dict
-                            items = []
-                            for d in inner:
-                                items.append(self._extract_run_specific_params(d, indx, total_exps))
-                            result[key] = items
-                            continue
-                        # otherwise, treat as a plain list
-                        keep_v, sel = _select_from_list(inner)
+                        # Select branch-specific values even when positional markers separate
+                        # the mappings. Keep the original positions of empty slots.
+                        if not all(isinstance(item, Mapping) for item in inner):
+                            _, inner = _select_from_list(inner)
+                        result[key] = [extract(item) if isinstance(item, Mapping) else item for item in inner]
+                        continue
                     elif outer_len == total_exps:
                         keep_v, sel = _select_from_list(value[indx])
                     else:
@@ -406,7 +387,10 @@ class PerturbationExperiment(BaseExperiment):
                 if len(value) == 1 or (len(value) > 1 and all(i == value[0] for i in value)):
                     keep_v, sel = _select_from_list(value[0])
                     if keep_v:
-                        result[key] = [sel]
+                        # Repeated branch markers apply to the whole key. Wrapping REMOVE in a
+                        # list would delete the first element of a list-valued parameter instead.
+                        branch_marker = len(value) > 1 and (_is_removed_str(sel) or _is_preserved_str(sel))
+                        result[key] = sel if unwrap_broadcast_scalars or branch_marker else [sel]
                         continue
                 else:
                     if len(value) != total_exps:

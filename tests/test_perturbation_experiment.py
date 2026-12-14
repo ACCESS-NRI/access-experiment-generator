@@ -3,6 +3,7 @@ from pathlib import Path
 from conftest import DummyBranch, DummyIndex
 import experiment_generator.perturbation_experiment as pert_exp
 from experiment_generator.perturbation_experiment import ExperimentDefinition as ed
+from experiment_generator.config_file_updater import ConfigFileUpdater
 from experiment_generator.experiment_generator import VALID_MODELS
 
 
@@ -72,16 +73,181 @@ def test_collect_defs_warns_and_skips_block_without_branches(tmp_repo_dir, indat
     assert patch_git.commits == []
 
 
+@pytest.mark.parametrize(
+    ("filename", "original", "params", "expected"),
+    [
+        ("nuopc.runseq", "runSeq::\n@900\n  OCN\n@\n::\n", {"cpl_dt": [1800]}, "@1800"),
+        (
+            "nuopc.runseq",
+            "runSeq::\n@900\n  OCN\n@\n::\n",
+            {"runseq_block": ["@1800\n  ICE\n@"]},
+            "ICE",
+        ),
+        (
+            "ice_in",
+            "&dynamics_nml\n  cosw = 1.0\n  sinw = 0.0\n/\n",
+            {"dynamics_nml": {"turning_angle": [90]}},
+            "sinw = 1.0",
+        ),
+        (
+            "input.nml",
+            "&grp\n  flag = .true.\n/\n",
+            {"grp": {"flag": [".false."]}},
+            "flag = .false.",
+        ),
+        (
+            "input.nml",
+            "&grp\n  flag = .true.\n/\n",
+            {"grp": {"flag": [".false.", ".false."]}},
+            "flag = .false.",
+        ),
+        (
+            "input.nml",
+            "&grp\n  restart_period = 1, 0, 0\n/\n",
+            {"grp": {"restart_period": ["0, 0, 86400"]}},
+            "restart_period = 0, 0, 86400",
+        ),
+        (
+            "input.nml",
+            "&grp\n  v = 1, 2, 3\n/\n",
+            {"grp": {"v": [5]}},
+            "v = 5\n",
+        ),
+        (
+            "input.nml",
+            "&grp\n  v = 1, 2, 3\n/\n",
+            {"grp": {"v": [5, 5]}},
+            "v = 5\n",
+        ),
+        (
+            "input.nml",
+            "&grp\n  v = .false., .false.\n/\n",
+            {"grp": {"v": [True]}},
+            "v = .true.\n",
+        ),
+        (
+            "input.nml",
+            "&grp\n  labels = 'on', 'off'\n/\n",
+            {"grp": {"labels": [[".false.", ".true."]]}},
+            "labels = '.false.', '.true.'",
+        ),
+        (
+            "input.nml",
+            "&grp\n  v = 1, 2, 3\n/\n",
+            {"grp": {"v": [["REMOVE"]]}},
+            "v = 2, 3",
+        ),
+    ],
+)
+def test_broadcast_scalars_reach_format_specific_hooks(tmp_repo_dir, indata, filename, original, params, expected):
+    path = tmp_repo_dir / filename
+    perturbations = {"case": {"branches": ["first", "second"], filename: params}}
+    experiment = pert_exp.PerturbationExperiment(directory=tmp_repo_dir, indata=indata)
+    experiment.configfileupdater = ConfigFileUpdater(tmp_repo_dir)
+
+    for definition in experiment._collect_experiment_definitions(perturbations):
+        path.write_text(original)
+        experiment._apply_updates(definition.file_params)
+        assert expected in path.read_text()
+
+
+@pytest.mark.parametrize("v", ["REMOVE", ["REMOVE"], ["REMOVE", "REMOVE"], ["REMOVE", 5]])
+def test_a_branch_given_remove_drops_the_whole_namelist_array(tmp_repo_dir, indata, v):
+    """
+    REMOVE for a branch drops the variable, whatever the other branches are given: a list of the same
+    value for every branch is that value, as a broadcast list is.
+    """
+    path = tmp_repo_dir / "input.nml"
+    perturbations = {"case": {"branches": ["first", "second"], "input.nml": {"grp": {"v": v, "w": 4}}}}
+    experiment = pert_exp.PerturbationExperiment(directory=tmp_repo_dir, indata=indata)
+    experiment.configfileupdater = ConfigFileUpdater(tmp_repo_dir)
+
+    first = experiment._collect_experiment_definitions(perturbations)[0]
+    path.write_text("&grp\n  v = 1, 2, 3\n  w = 1\n/\n")
+    experiment._apply_updates(first.file_params)
+
+    assert path.read_text() == "&grp\n  w = 4\n/\n"
+
+
+def test_a_list_of_markers_for_every_branch_edits_the_namelist_array(tmp_repo_dir, indata):
+    """
+    Given to every branch as a list of lists, a list of markers drops or keeps elements of the array.
+    """
+    path = tmp_repo_dir / "input.nml"
+    perturbations = {"case": {"branches": ["first", "second"], "input.nml": {"grp": {"v": [["REMOVE", "PRESERVE"]]}}}}
+    experiment = pert_exp.PerturbationExperiment(directory=tmp_repo_dir, indata=indata)
+    experiment.configfileupdater = ConfigFileUpdater(tmp_repo_dir)
+
+    for definition in experiment._collect_experiment_definitions(perturbations):
+        path.write_text("&grp\n  v = 1, 2, 3\n/\n")
+        experiment._apply_updates(definition.file_params)
+
+        assert path.read_text() == "&grp\n  v = 2, 3\n/\n"
+
+
+@pytest.mark.parametrize(
+    ("markers", "expected"),
+    [
+        (["REMOVE"], [None]),
+        (["REMOVE"], [None, None]),
+        (["REMOVE", "PRESERVE"], [None, [1, 10, 19]]),
+        (["REMOVE", "REMOVE"], [None, None]),
+        ([["REMOVE"]], [[10, 19], [10, 19]]),
+    ],
+)
+def test_runconfig_branch_removal_and_positional_removal(tmp_repo_dir, indata, markers, expected):
+    path = tmp_repo_dir / "nuopc.runconfig"
+    params = {"ALLCOMP_attributes": {"ocn2glc_levels": markers}}
+    branches = [f"branch_{i}" for i in range(len(expected))]
+    plan = {"case": {"branches": branches, path.name: params}}
+    experiment = pert_exp.PerturbationExperiment(tmp_repo_dir, indata)
+    experiment.configfileupdater = ConfigFileUpdater(tmp_repo_dir)
+    parser = ConfigFileUpdater.parser_for(path.name)
+    results = []
+
+    for definition in experiment._collect_experiment_definitions(plan):
+        path.write_text("ALLCOMP_attributes::\n  ocn2glc_levels = 1:10:19\n::\n")
+        experiment._apply_updates(definition.file_params)
+        results.append(parser.load(path)["ALLCOMP_attributes"].get("ocn2glc_levels"))
+
+    assert results == expected
+
+
+@pytest.mark.parametrize(("counts", "expected"), [([240, 480], [240, 480]), (["PRESERVE", 480], [120, 480])])
+def test_mixed_submodels_selects_the_ocean_count_for_each_branch(tmp_repo_dir, indata, counts, expected):
+    path = tmp_repo_dir / "config.yaml"
+    submodels = [["PRESERVE", {"ncpus": counts}, "PRESERVE"]]
+    plan = {"case": {"branches": ["first", "second"], path.name: {"submodels": submodels}}}
+    experiment = pert_exp.PerturbationExperiment(tmp_repo_dir, indata)
+    experiment.configfileupdater = ConfigFileUpdater(tmp_repo_dir)
+    parser = ConfigFileUpdater.parser_for(path.name)
+
+    definitions = experiment._collect_experiment_definitions(plan)
+    for definition, ocean in zip(definitions, expected, strict=True):
+        path.write_text("submodels:\n  - ncpus: 1\n  - ncpus: 120\n  - ncpus: 12\n")
+        experiment._apply_updates(definition.file_params)
+        assert [model["ncpus"] for model in parser.load(path)["submodels"]] == [1, ocean, 12]
+
+
+def test_per_branch_preserve_keeps_the_original_value(tmp_repo_dir, indata):
+    path = tmp_repo_dir / "config.yaml"
+    original = f"jobname: {tmp_repo_dir.name}\nqueue: normal\n"
+    perturbations = {"case": {"branches": ["first", "second"], "config.yaml": {"queue": ["express", "PRESERVE"]}}}
+    experiment = pert_exp.PerturbationExperiment(directory=tmp_repo_dir, indata=indata)
+    experiment.configfileupdater = ConfigFileUpdater(tmp_repo_dir)
+
+    first, second = experiment._collect_experiment_definitions(perturbations)
+    path.write_text(original)
+    experiment._apply_updates(first.file_params)
+    assert path.read_text() == original.replace("normal", "express")
+
+    path.write_text(original)
+    experiment._apply_updates(second.file_params)
+    assert path.read_text() == original
+
+
 def test_apply_updates_with_correct_updaters(tmp_repo_dir, patch_updaters, indata):
-    (
-        f90_recorder,
-        payuconfig_recorder,
-        nuopc_runconfig_recorder,
-        mom6_input_recorder,
-        nuopc_runseq_recorder,
-        om2_forcing_recorder,
-        field_table_recorder,
-    ) = patch_updaters
+    config_file_recorder = patch_updaters
 
     expt = pert_exp.PerturbationExperiment(directory=tmp_repo_dir, indata=indata)
     state = {}
@@ -122,49 +288,47 @@ def test_apply_updates_with_correct_updaters(tmp_repo_dir, patch_updaters, indat
         state=state,
     )
 
-    assert f90_recorder.calls[0] == ("update_nml_params", {"diagfreq": 720}, "ice_in")
-    assert f90_recorder.calls[1] == (
-        "update_nml_params",
-        {"MOM_input_nml": {"parameter_filename": "MOM_input"}},
-        "input.nml",
-    )
-    assert payuconfig_recorder.calls[0] == ("update_config_params", {"queue": "express"}, "config.yaml")
-    assert nuopc_runseq_recorder.calls[0] == ("update_nuopc_runseq", {"cpl_dt": 20}, "nuopc.runseq")
-    assert nuopc_runconfig_recorder.calls[0] == (
-        "update_runconfig_params",
-        {"ALLCOMP_attributes": {"ATM_model": "satm"}},
-        "nuopc.runconfig",
-    )
-    assert mom6_input_recorder.calls[0] == ("update_mom6_params", {"DT": 3600.0}, "MOM_input")
-    assert om2_forcing_recorder.calls[0] == (
-        "update_forcing_params",
-        {
-            "tas": {
-                "perturbations": [
-                    {"type": "scaling", "dimension": "temporal", "value": "test_data/temporal.RYF.rsds.1990_1991.nc"}
-                ]
-            }
-        },
-        "atmosphere/forcing.json",
-    )
-    assert field_table_recorder.calls[0] == (
-        "update_field_table_params",
-        {
-            "temp": {
-                "ocean_mod": {
-                    "prog_tracers": {
-                        "methods": [
-                            {
-                                "key": "restart_file",
-                                "value": "ocean_temp_salt2.res.nc",
-                            }
-                        ]
+    assert config_file_recorder.calls == [
+        ("update_params", {"diagfreq": 720}, "ice_in"),
+        ("update_params", {"MOM_input_nml": {"parameter_filename": "MOM_input"}}, "input.nml"),
+        ("update_params", {"queue": "express"}, "config.yaml"),
+        ("update_params", {"cpl_dt": 20}, "nuopc.runseq"),
+        ("update_params", {"ALLCOMP_attributes": {"ATM_model": "satm"}}, "nuopc.runconfig"),
+        ("update_params", {"DT": 3600.0}, "MOM_input"),
+        (
+            "update_params",
+            {
+                "tas": {
+                    "perturbations": [
+                        {
+                            "type": "scaling",
+                            "dimension": "temporal",
+                            "value": "test_data/temporal.RYF.rsds.1990_1991.nc",
+                        }
+                    ]
+                }
+            },
+            "atmosphere/forcing.json",
+        ),
+        (
+            "update_params",
+            {
+                "temp": {
+                    "ocean_mod": {
+                        "prog_tracers": {
+                            "methods": [
+                                {
+                                    "key": "restart_file",
+                                    "value": "ocean_temp_salt2.res.nc",
+                                }
+                            ]
+                        }
                     }
                 }
-            }
-        },
-        "field_table",
-    )
+            },
+            "field_table",
+        ),
+    ]
 
 
 def test_manage_control_expt_applies_updates_and_commits(tmp_repo_dir, indata, patch_git, checkout_recorder):
@@ -221,7 +385,7 @@ def test_manage_perturb_expt_creat_branches_applies_updates_and_commits(
         directory=tmp_repo_dir, indata={**indata, "Perturbation_Experiment": perturb_block}
     )
 
-    f90_recorder, payuconfig_recorder, _, _, _, _, _ = patch_updaters
+    config_file_recorder = patch_updaters
 
     expt.manage_perturb_expt()
 
@@ -239,10 +403,12 @@ def test_manage_perturb_expt_creat_branches_applies_updates_and_commits(
         assert "Updated perturbation files" in msg
 
     # Updaters receive run-specific params
-    assert payuconfig_recorder.calls[0] == ("update_config_params", {"queue": "express"}, "config.yaml")
-    assert payuconfig_recorder.calls[1] == ("update_config_params", {"queue": "expresssr"}, "config.yaml")
-    assert f90_recorder.calls[0] == ("update_nml_params", {"diagfreq": 360}, "ice_in")
-    assert f90_recorder.calls[1] == ("update_nml_params", {"diagfreq": 720}, "ice_in")
+    assert config_file_recorder.calls == [
+        ("update_params", {"queue": "express"}, "config.yaml"),
+        ("update_params", {"diagfreq": 360}, "ice_in"),
+        ("update_params", {"queue": "expresssr"}, "config.yaml"),
+        ("update_params", {"diagfreq": 720}, "ice_in"),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -426,36 +592,117 @@ def test_extract_run_specific_params_raises_on_list_of_dicts_inconsistent_outer_
 
 
 def test_apply_updates_strips_preserve_top_level_sets_empty_dict(tmp_repo_dir, indata, patch_updaters):
-    # TODO: remove this test when f90nml_updater.update_nml_params uses update_config_entries()
-    # after access-parsers implements it.
-    f90_recorder, *_rest = patch_updaters
+    # a namelist group must be a dict, so a group marked "PRESERVE" is stripped before the updater sees it
+    config_file_recorder = patch_updaters
 
     expt = pert_exp.PerturbationExperiment(directory=tmp_repo_dir, indata=indata)
     state = {}
     expt._apply_updates({"ice/cice_in.nml": {"setup_nml": "PRESERVE"}}, state=state)
 
-    assert f90_recorder.calls == [
-        ("update_nml_params", {}, "ice/cice_in.nml"),
+    assert config_file_recorder.calls == [
+        ("update_params", {}, "ice/cice_in.nml"),
     ]
 
 
-def test_apply_updates_hits_namelists_and_unknown_file(tmp_repo_dir, indata, patch_updaters):
-    f90_recorder, *_rest = patch_updaters
+def test_apply_updates_hits_namelists(tmp_repo_dir, indata, patch_updaters):
+    config_file_recorder = patch_updaters
     expt = pert_exp.PerturbationExperiment(directory=tmp_repo_dir, indata=indata)
 
-    state = {}
-    expt._apply_updates(
-        {
-            "namelists": {"grp": {"x": 1}},  # basename == "namelists" -> f90 updater
-            "weird.unknown": {"a": 1},  # no branch matches -> fallthrough path
-        },
-        state=state,
+    # basename == "namelists" -> namelist parser
+    expt._apply_updates({"namelists": {"grp": {"x": 1}}}, state={})
+
+    assert config_file_recorder.calls == [("update_params", {"grp": {"x": 1}}, "namelists")]
+
+
+def test_apply_updates_refuses_a_file_without_parser_before_any_change(tmp_repo_dir, indata, patch_updaters):
+    config_file_recorder = patch_updaters
+    expt = pert_exp.PerturbationExperiment(directory=tmp_repo_dir, indata=indata)
+
+    with pytest.raises(ValueError, match="No parser available for weird.unknown, config.yml, so nothing can be"):
+        expt._apply_updates(
+            {"namelists": {"grp": {"x": 1}}, "weird.unknown": {"a": 1}, "config.yml": {"queue": "express"}},
+            state={},
+        )
+
+    assert config_file_recorder.calls == []
+
+
+@pytest.mark.parametrize(
+    ("control_block", "message"),
+    [
+        ({"config.yaml": {"queue": "express"}, "MOM_Input": {"DT": 1}}, "No parser available for MOM_Input"),
+        ({"config.yaml": {"queue": "express"}, "ice/ice_in": {"g": {"x": 1}}}, "ice/ice_in: not in the repository"),
+    ],
+)
+def test_manage_control_expt_refuses_a_file_it_cannot_change(
+    tmp_repo_dir, indata, patch_git, patch_updaters, checkout_recorder, control_block, message
+):
+    """
+    A file of the YAML input that no parser reads, or that is not in the repository, is refused before
+    anything changes.
+    """
+    patch_git.repo.branches = [DummyBranch(indata["control_branch_name"])]
+    expt = pert_exp.PerturbationExperiment(
+        directory=tmp_repo_dir, indata={**indata, "Control_Experiment": control_block}
     )
 
-    # only the "namelists" one should call f90 updater
-    assert f90_recorder.calls == [
-        ("update_nml_params", {"grp": {"x": 1}}, "namelists"),
-    ]
+    with pytest.raises(ValueError, match=message):
+        expt.manage_control_expt()
+
+    assert patch_updaters.calls == []
+    assert patch_git.commits == []
+
+
+@pytest.mark.parametrize("control", [True, False])
+def test_experiment_rejects_outside_paths_before_any_file_update(
+    tmp_repo_dir, indata, patch_git, patch_updaters, control
+):
+    files = {"config.yaml": {"queue": "express"}, "../other.yaml": {"queue": "wrong"}}
+    if control:
+        indata["Control_Experiment"] = files
+    else:
+        indata["Perturbation_Experiment"] = {"case": {"branches": ["a"], **files}}
+    experiment = pert_exp.PerturbationExperiment(tmp_repo_dir, indata)
+
+    with pytest.raises(ValueError, match="experiment directory"):
+        if control:
+            experiment.manage_control_expt()
+        else:
+            experiment.manage_perturb_expt()
+
+    assert patch_updaters.calls == []
+    assert patch_git.commits == []
+
+
+def test_manage_control_expt_skips_a_file_without_changes(tmp_repo_dir, indata, patch_git, patch_updaters):
+    control_block = {"config.yaml": {"queue": "express"}, "absent.yaml": {}}
+    expt = pert_exp.PerturbationExperiment(
+        directory=tmp_repo_dir, indata={**indata, "Control_Experiment": control_block}
+    )
+
+    expt.manage_control_expt()
+
+    assert patch_updaters.calls == [("update_params", {"queue": "express"}, "config.yaml")]
+
+
+def test_manage_perturb_expt_refuses_a_file_without_parser_before_any_branch(
+    tmp_repo_dir, indata, patch_git, patch_updaters, checkout_recorder
+):
+    patch_git.repo.branches = []
+    perturb_block = {
+        "block1": {"branches": ["perturb_1"], "config.yaml": {"queue": "express"}},
+        "block2": {"branches": ["perturb_2"], "ocean/MOM_override": {"DT": 1}},
+    }
+    expt = pert_exp.PerturbationExperiment(
+        directory=tmp_repo_dir, indata={**indata, "Perturbation_Experiment": perturb_block}
+    )
+
+    with pytest.raises(ValueError, match="No parser available for ocean/MOM_override, so nothing can be changed"):
+        expt.manage_perturb_expt()
+
+    assert checkout_recorder == []
+    assert patch_updaters.calls == []
+    assert patch_git.commits == []
 
 
 def test_manage_control_expt_control_branch_missing_does_not_checkout(

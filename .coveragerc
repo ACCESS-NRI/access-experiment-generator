@@ -3,5 +3,3 @@
 branch = True
 source =
     src/experiment_generator
-omit =
-    src/experiment_generator/tmp_parser/**
