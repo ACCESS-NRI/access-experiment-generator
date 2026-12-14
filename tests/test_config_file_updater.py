@@ -79,6 +79,20 @@ def test_update_params_unsupported_file_raises(repo_dir):
         ConfigFileUpdater(repo_dir).update_params({}, "other.json")
 
 
+@pytest.mark.parametrize("kind", ["absolute", "parent", "directory_link"])
+def test_config_file_must_stay_in_experiment_directory(repo_dir, kind):
+    shared = repo_dir.parent / "shared"
+    shared.mkdir()
+    outside = _write(shared, "other.yaml", "queue: normal\n")
+    (repo_dir / "linked_dir").symlink_to(shared, target_is_directory=True)
+    paths = {"absolute": outside, "parent": "../shared/other.yaml", "directory_link": "linked_dir/other.yaml"}
+
+    with pytest.raises(ValueError, match="experiment directory"):
+        ConfigFileUpdater(repo_dir).update_params({"queue": "express"}, paths[kind])
+
+    assert outside.read_text() == "queue: normal\n"
+
+
 def test_update_params_for_a_missing_file_reports_its_path(repo_dir):
     filename = "missing.yaml"
     path = repo_dir / filename

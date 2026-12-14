@@ -922,6 +922,20 @@ def _format_for(filename: str) -> _Format | None:
     return next((fmt for fmt in _FORMATS if fmt.matches(filename)), None)
 
 
+def _configuration_path(directory: Path, filename: str) -> Path:
+    """Keep the write destination inside the experiment, including through directory links."""
+    relative = Path(filename)
+    path = directory / relative
+    # The final component may be a shared file link. Saving replaces that link in its parent.
+    if (
+        relative.is_absolute()
+        or ".." in relative.parts
+        or not path.parent.resolve().is_relative_to(directory.resolve())
+    ):
+        raise ValueError(f"{filename}: expected a relative path inside the experiment directory")
+    return path
+
+
 class ConfigFileUpdater:
     """
     Updates any configuration file that one of the parsers can read.
@@ -960,7 +974,7 @@ class ConfigFileUpdater:
         if saved_state is not None:
             state = saved_state.copy()
 
-        path = self.directory / filename
+        path = _configuration_path(self.directory, filename)
         try:
             config = _new_parser(fmt).load(path)
         except OSError:

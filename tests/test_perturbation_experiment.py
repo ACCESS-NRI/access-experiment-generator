@@ -609,6 +609,27 @@ def test_manage_control_expt_refuses_a_file_it_cannot_change(
     assert patch_git.commits == []
 
 
+@pytest.mark.parametrize("control", [True, False])
+def test_experiment_rejects_outside_paths_before_any_file_update(
+    tmp_repo_dir, indata, patch_git, patch_updaters, control
+):
+    files = {"config.yaml": {"queue": "express"}, "../other.yaml": {"queue": "wrong"}}
+    if control:
+        indata["Control_Experiment"] = files
+    else:
+        indata["Perturbation_Experiment"] = {"case": {"branches": ["a"], **files}}
+    experiment = pert_exp.PerturbationExperiment(tmp_repo_dir, indata)
+
+    with pytest.raises(ValueError, match="experiment directory"):
+        if control:
+            experiment.manage_control_expt()
+        else:
+            experiment.manage_perturb_expt()
+
+    assert patch_updaters.calls == []
+    assert patch_git.commits == []
+
+
 def test_manage_control_expt_skips_a_file_without_changes(tmp_repo_dir, indata, patch_git, patch_updaters):
     control_block = {"config.yaml": {"queue": "express"}, "absent.yaml": {}}
     expt = pert_exp.PerturbationExperiment(
