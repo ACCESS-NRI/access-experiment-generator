@@ -53,7 +53,6 @@ from access.config import (
     NUOPCRunSeqParser,
     YAMLParser,
 )
-from access.config.config_dict import _write_file
 from access.config.config_store import ConfigStore
 from access.config.entry_style import probe_entry_style
 from access.config.grammar_values import _infer
@@ -615,20 +614,6 @@ def _apply_runseq(config: dict, params: dict, target_file: str, directory: Path,
 # --- field_table ---
 
 
-class _LegacyFieldTableParser(FieldTableParser):
-    """Read FMS tracer field names with a literal ``/*global*`` suffix."""
-
-    @property
-    def grammar(self) -> str:
-        return (
-            super().grammar
-            + r"""
-%extend key: GLOBAL_SELECTOR
-GLOBAL_SELECTOR: /[A-Za-z0-9_.\-\/\[\]]+\/\*global\*/i
-"""
-        )
-
-
 def prune_empty_field_table_config(config: dict, *, keep_empty: Collection[tuple[str, str, str]] = ()) -> None:
     """
     Remove cleared entries, keeping headers that already had no methods in the file.
@@ -924,7 +909,7 @@ _FORMATS = (
     _Format(lambda filename: filename == "MOM_input", MOM6InputParser, _prepare_mom_input),
     _Format(lambda filename: filename == "atmosphere/forcing.json", JSONParser, _prepare_forcing),
     _Format(lambda filename: filename == "nuopc.runseq", NUOPCRunSeqParser, apply=_apply_runseq),
-    _Format(lambda filename: filename.endswith("field_table"), _LegacyFieldTableParser, apply=_apply_field_table),
+    _Format(lambda filename: filename.endswith("field_table"), FieldTableParser, apply=_apply_field_table),
 )
 
 
@@ -981,7 +966,7 @@ class ConfigFileUpdater:
         except OSError:
             raise
         except Exception as err:
-            # the parser's message gives the line and the column, but not the file
+            # reported as the other errors of the updater are, saying that the file is left as it is
             raise ValueError(
                 f"\n -- {filename}: {fmt.parser.__name__} cannot read this file, so it is not changed:\n{err}"
             ) from err
@@ -1013,19 +998,18 @@ class ConfigFileUpdater:
 
         text = str(config)
         if text.encode("utf-8") != original:
-            # An edit can give text that the parser does not read back, e.g. a deleted namelist
-            # assignment that joins two lines (access-config-utils#113). Refuse it, rather than leave
-            # a file that the model cannot read.
+            # Refuse an edit that gives text the parser does not read back, rather than leave a file that
+            # the model cannot read. access-config-utils checks what it writes in place, but not the text
+            # that a deletion (REMOVE) leaves, which could be unreadable before 1.0 (access-config-utils#113).
             try:
                 _new_parser(fmt).parse(text)
             except Exception as err:
                 raise ValueError(
                     f"\n -- {filename}: the edited file would not read back, so it is not changed:\n{err}"
                 ) from err
-            # The atomic writer of Config.save, given the text that passed validation: `save` would render
-            # the configuration again, which could give other text (access-config-utils 0.7.1). An edited
-            # symlink is replaced locally, without writing to the target.
-            _write_file(path, text, follow_symlinks=False, atomic=True)
+            # save writes the text checked above. An edited symlink is replaced by a file of its own,
+            # without writing to the file it points to.
+            config.save(path, follow_symlinks=False, atomic=True)
         if saved_state is not None:
             saved_state.clear()
             saved_state.update(state)
