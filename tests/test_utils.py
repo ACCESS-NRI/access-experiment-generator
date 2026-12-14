@@ -3,7 +3,6 @@ from access.config import MOM6InputParser, NUOPCParser, YAMLParser
 from experiment_generator.utils import (
     update_config_entries,
     _merge_lists_positional,
-    _remove_state_key,
     PositionalMergeError,
 )
 from experiment_generator.common_var import REMOVED, PRESERVED
@@ -393,10 +392,6 @@ def test_drop_key_when_cleaned_to_empty_sequence_and_pop_key_true_scalar_base():
     changes = {"lst": []}  # change is empty list and base is scalar
     update_config_entries(base, changes, pop_key=True)
     assert base == {"keep": 42}  # lst is dropped
-
-
-def test_remove_state_key_format():
-    assert _remove_state_key("k", 3) == "k::REMOVE[3]"
 
 
 def test_merge_lists_positional_all_remove_returns_none():

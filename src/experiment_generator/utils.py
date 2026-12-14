@@ -24,13 +24,6 @@ def _path_join(path: str, key: str) -> str:
     return f"{path}.{key}"
 
 
-def _remove_state_key(path: str, index: int) -> str:
-    """
-    uniquely identify a positional REMOVE marker at this location
-    """
-    return f"{path}::REMOVE[{index}]"
-
-
 def _strip_preserved(x):
     """
     Remove any value marked as `PRESERVE` from an update tree.
@@ -216,11 +209,11 @@ def _merge_lists_positional(
 
     "REMOVE" / "PRESERVE" for scalars and nested structures are respected.
 
-    Updates:
-        merge two lists by index, but make REMOVE unaccidental deletions explicit across runs
-            1. First run, for each positional REMOVE, record a unique key in state store
-            2. On later runs, REMOVE[i] removes that recorded value wherever it appears, even if indices shifted.
-        can return None if the entire list is removed
+    The first merge at `path` records base_list in `state`, and the indices of every later merge there
+    refer to that list rather than to the one in the file, so that the same changes give the same list
+    when they are applied again.
+
+    Returns None if change_list removes every element of the recorded list.
     """
     if state is None:
         state = {}
@@ -366,12 +359,9 @@ def update_config_entries(
        - If k remains, use its cleaned value.
        - If k is absent, it was removed during cleaning, so remove it from base.
 
-    Update:
-        support state store for
-            - remembering positional REMOVE markers across runs,
-            - preserving existing formatting by in-place list updates.
-        A namelist filename prefix keeps the filename exact and makes its group and variable names
-        case-insensitive in positional state.
+    `state` holds the list at each path before its first merge by index, which the markers of later
+    runs refer to (see `_merge_lists_positional`). A namelist filename prefix keeps the filename exact
+    and makes its group and variable names case-insensitive in that state.
     """
     if state is None:
         state = {}

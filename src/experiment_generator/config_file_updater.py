@@ -1022,8 +1022,9 @@ class ConfigFileUpdater:
                 raise ValueError(
                     f"\n -- {filename}: the edited file would not read back, so it is not changed:\n{err}"
                 ) from err
-            # Use the same atomic writer as Config.save, with the text that actually passed validation.
-            # In particular, an edited symlink is replaced locally, without writing to the target.
+            # The atomic writer of Config.save, given the text that passed validation: `save` would render
+            # the configuration again, which could give other text (access-config-utils 0.7.1). An edited
+            # symlink is replaced locally, without writing to the target.
             _write_file(path, text, follow_symlinks=False, atomic=True)
         if saved_state is not None:
             saved_state.clear()

@@ -17,8 +17,9 @@ classifiers = [
 ]
 
 dependencies = [
-  # config_file_updater.py edits field tables through internal modules of access-config-utils,
-  # which can change in any minor release: check a new one before raising the upper bound.
+  # config_file_updater.py uses internal modules of access-config-utils, which can change in any
+  # minor release: it edits field tables through them, and writes the text that passed validation
+  # with config_dict._write_file. Check a new release before raising the upper bound.
   "access-config-utils>=1.0.0,<1.1",
   "ruamel.yaml >=0.18.5",
   "payu >=1.3.6"
