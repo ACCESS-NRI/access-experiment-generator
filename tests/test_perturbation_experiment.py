@@ -185,6 +185,31 @@ def test_a_list_of_markers_for_every_branch_edits_the_namelist_array(tmp_repo_di
         assert path.read_text() == "&grp\n  v = 2, 3\n/\n"
 
 
+@pytest.mark.parametrize(
+    ("markers", "expected"),
+    [
+        (["REMOVE", "PRESERVE"], [None, [1, 10, 19]]),
+        (["REMOVE", "REMOVE"], [None, None]),
+        ([["REMOVE"]], [[10, 19], [10, 19]]),
+    ],
+)
+def test_runconfig_branch_removal_and_positional_removal(tmp_repo_dir, indata, markers, expected):
+    path = tmp_repo_dir / "nuopc.runconfig"
+    params = {"ALLCOMP_attributes": {"ocn2glc_levels": markers}}
+    plan = {"case": {"branches": ["first", "second"], path.name: params}}
+    experiment = pert_exp.PerturbationExperiment(tmp_repo_dir, indata)
+    experiment.configfileupdater = ConfigFileUpdater(tmp_repo_dir)
+    parser = ConfigFileUpdater.parser_for(path.name)
+    results = []
+
+    for definition in experiment._collect_experiment_definitions(plan):
+        path.write_text("ALLCOMP_attributes::\n  ocn2glc_levels = 1:10:19\n::\n")
+        experiment._apply_updates(definition.file_params)
+        results.append(parser.load(path)["ALLCOMP_attributes"].get("ocn2glc_levels"))
+
+    assert results == expected
+
+
 def test_per_branch_preserve_keeps_the_original_value(tmp_repo_dir, indata):
     path = tmp_repo_dir / "config.yaml"
     original = f"jobname: {tmp_repo_dir.name}\nqueue: normal\n"

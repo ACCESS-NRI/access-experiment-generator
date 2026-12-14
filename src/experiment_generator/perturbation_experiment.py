@@ -406,9 +406,10 @@ class PerturbationExperiment(BaseExperiment):
                 if len(value) == 1 or (len(value) > 1 and all(i == value[0] for i in value)):
                     keep_v, sel = _select_from_list(value[0])
                     if keep_v:
-                        # REMOVE and PRESERVE too, so that `[REMOVE, REMOVE]` means what `[REMOVE, 5]` means
-                        # for the first branch. A positional marker list is given as a list of lists.
-                        result[key] = sel if unwrap_namelist_scalars else [sel]
+                        # Repeated branch markers apply to the whole key. Wrapping REMOVE in a
+                        # list would delete the first element of a list-valued parameter instead.
+                        branch_marker = len(value) > 1 and (_is_removed_str(sel) or _is_preserved_str(sel))
+                        result[key] = sel if unwrap_namelist_scalars or branch_marker else [sel]
                         continue
                 else:
                     if len(value) != total_exps:
