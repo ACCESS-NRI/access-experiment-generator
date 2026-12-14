@@ -208,7 +208,10 @@ class PerturbationExperiment(BaseExperiment):
                 single_run_file_params = {}
                 for filename, param_dict in file_params_all.items():
                     run_specific_params = self._extract_run_specific_params(
-                        param_dict, indx, total_exps, unwrap_namelist_scalars=_is_namelist(str(filename))
+                        param_dict,
+                        indx,
+                        total_exps,
+                        unwrap_broadcast_scalars=_is_namelist(str(filename)) or filename == "nuopc.runconfig",
                     )
                     single_run_file_params[filename] = run_specific_params
 
@@ -223,7 +226,7 @@ class PerturbationExperiment(BaseExperiment):
         return experiment_definitions
 
     def _extract_run_specific_params(
-        self, nested_dict: dict, indx: int, total_exps: int, *, unwrap_namelist_scalars: bool = False
+        self, nested_dict: dict, indx: int, total_exps: int, *, unwrap_broadcast_scalars: bool = False
     ) -> dict:
         """
         Recursively extract parameters for a specific run index from nested structures.
@@ -248,7 +251,7 @@ class PerturbationExperiment(BaseExperiment):
             - else -> error (len must equal total_exps)
          - plain list (scalars, strings):
             - if outer length == 1: broadcasts the single value to all branches.
-            - For namelists, a broadcast value reaches the updater as a scalar, REMOVE and PRESERVE included:
+            - For namelists and NUOPC runconfig, a broadcast value reaches the updater as a scalar, including markers.
               positional markers are given as a list of lists, e.g. `[[REMOVE, PRESERVE]]`.
             - if outer length == total_exps: extracts by index.
             - else -> error (len must equal total_exps)
@@ -315,7 +318,7 @@ class PerturbationExperiment(BaseExperiment):
 
         def extract(mapping):
             return self._extract_run_specific_params(
-                mapping, indx, total_exps, unwrap_namelist_scalars=unwrap_namelist_scalars
+                mapping, indx, total_exps, unwrap_broadcast_scalars=unwrap_broadcast_scalars
             )
 
         result = {}
@@ -387,7 +390,7 @@ class PerturbationExperiment(BaseExperiment):
                         # Repeated branch markers apply to the whole key. Wrapping REMOVE in a
                         # list would delete the first element of a list-valued parameter instead.
                         branch_marker = len(value) > 1 and (_is_removed_str(sel) or _is_preserved_str(sel))
-                        result[key] = sel if unwrap_namelist_scalars or branch_marker else [sel]
+                        result[key] = sel if unwrap_broadcast_scalars or branch_marker else [sel]
                         continue
                 else:
                     if len(value) != total_exps:
