@@ -1249,6 +1249,24 @@ def test_forcing_type_marker_keeps_its_position(repo_dir, forcing_path, marker):
         assert _forcing_field(forcing_path, "tas")["perturbations"] == expected
 
 
+@pytest.mark.parametrize("marker", [REMOVED, PRESERVED])
+def test_forcing_rerun_uses_originally_empty_perturbations(repo_dir, forcing_path, marker):
+    # As in Example_om2_forcing.yaml, perturb_2 keeps the offset and skips the other two rows.
+    offset = _pert(type="offset", dimension="spatial", value="uas.nc")
+    params = {"uas": {"perturbations": [offset, {"type": marker}, {"type": marker}]}}
+    store = RemoveStateStore(repo_dir)
+    updater = ConfigFileUpdater(repo_dir)
+
+    state = store.load_state("perturb_2")
+    updater.update_params(params, FORCING_FILE, state=state)
+    store.save_state("perturb_2", state)
+    assert _forcing_field(forcing_path, "uas")["perturbations"] == [offset]
+    first = forcing_path.read_bytes()
+
+    updater.update_params(params, FORCING_FILE, state=store.load_state("perturb_2"))
+    assert forcing_path.read_bytes() == first
+
+
 def test_forcing_updates_legacy_single_object_as_a_list(repo_dir, forcing_path):
     original = json.loads(forcing_path.read_text())
     original["inputs"][0]["perturbations"] = _pert(comment="existing annotation")

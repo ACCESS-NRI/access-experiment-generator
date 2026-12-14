@@ -64,13 +64,13 @@ from lark.exceptions import UnexpectedInput
 
 from .common_var import PRESERVED, REMOVED, _is_preserved_str, _is_removed_str, _LiteralString
 from .state_store import dumps_state
-from .utils import update_config_entries
+from .utils import _positional_baseline_key, update_config_entries
 
 # A part of a parsed file, the changes to merge into it, and the path to report them under
 MergeTarget = tuple[dict, dict, str]
 
 
-def _merge_at_root(config: dict, params: dict, target_file: str, directory: Path) -> list[MergeTarget]:
+def _merge_at_root(config: dict, params: dict, target_file: str, directory: Path, state: dict) -> list[MergeTarget]:
     return [(config, params, target_file)]
 
 
@@ -101,12 +101,12 @@ def _refuse_none(value, path: str) -> None:
 # --- config.yaml ---
 
 
-def _prepare_yaml(config: dict, params: dict, target_file: str, directory: Path) -> list[MergeTarget]:
+def _prepare_yaml(config: dict, params: dict, target_file: str, directory: Path, state: dict) -> list[MergeTarget]:
     """
     Force `jobname` in payu's `config.yaml` to be the name of the experiment directory.
     """
     if Path(target_file).name != "config.yaml":
-        return _merge_at_root(config, params, target_file, directory)
+        return _merge_at_root(config, params, target_file, directory, state)
 
     if "jobname" in params and params["jobname"] != directory.name:
         warnings.warn(
@@ -322,7 +322,7 @@ def _turning_angle_changes(config: dict, turning_angle) -> dict:
     return {"cosw": math.cos(angle), "sinw": math.sin(angle)}
 
 
-def _prepare_namelist(config: dict, params: dict, target_file: str, directory: Path) -> list[MergeTarget]:
+def _prepare_namelist(config: dict, params: dict, target_file: str, directory: Path, state: dict) -> list[MergeTarget]:
     """
     Merge each namelist group on its own.
 
@@ -374,7 +374,7 @@ def _prepare_namelist(config: dict, params: dict, target_file: str, directory: P
 # --- nuopc.runconfig ---
 
 
-def _prepare_runconfig(config: dict, params: dict, target_file: str, directory: Path) -> list[MergeTarget]:
+def _prepare_runconfig(config: dict, params: dict, target_file: str, directory: Path, state: dict) -> list[MergeTarget]:
     """
     Merge the changes to each block of the file (e.g. `ALLCOMP_attributes::`) on its own.
 
@@ -401,7 +401,7 @@ def _blocks_holding(config: dict, key: str) -> list[str]:
     return [name for name, block in config.items() if isinstance(block, dict) and key in block]
 
 
-def _prepare_mom_input(config: dict, params: dict, target_file: str, directory: Path) -> list[MergeTarget]:
+def _prepare_mom_input(config: dict, params: dict, target_file: str, directory: Path, state: dict) -> list[MergeTarget]:
     """
     Refuse a parameter given at the top level that the file only has in a block.
 
@@ -421,7 +421,7 @@ def _prepare_mom_input(config: dict, params: dict, target_file: str, directory: 
                 f"e.g. `{blocks[0]}: {{{key}: ...}}`"
             )
 
-    return _merge_at_root(config, params, target_file, directory)
+    return _merge_at_root(config, params, target_file, directory, state)
 
 
 # --- atmosphere/forcing.json (ACCESS-OM2) ---
@@ -523,7 +523,7 @@ def _preprocess_perturbations(fieldname: str, updates: dict, has_perturbations: 
         updates.pop("perturbations")
 
 
-def _prepare_forcing(config: dict, params: dict, target_file: str, directory: Path) -> list[MergeTarget]:
+def _prepare_forcing(config: dict, params: dict, target_file: str, directory: Path, state: dict) -> list[MergeTarget]:
     """
     Merge the changes for each field into its entry in `inputs`.
     """
@@ -534,6 +534,7 @@ def _prepare_forcing(config: dict, params: dict, target_file: str, directory: Pa
             raise ValueError("Did not find a valid perturbed fieldname!")
 
         field = config["inputs"][idx]
+        field_path = f"{target_file}[{fieldname!r}]"
         updates = dict(field_updates)
         if "perturbations" in updates:
             perts = updates["perturbations"]
@@ -546,7 +547,10 @@ def _prepare_forcing(config: dict, params: dict, target_file: str, directory: Pa
                 # don't touch existing perts for this field
                 updates.pop("perturbations")
             else:
-                _preprocess_perturbations(fieldname, updates, bool(field.get("perturbations")))
+                # A previous run may have added rows to an originally empty list.
+                base_key = _positional_baseline_key(f"{field_path}.perturbations", state, None)
+                baseline = state.get(base_key, field.get("perturbations"))
+                _preprocess_perturbations(fieldname, updates, bool(baseline))
 
         # Drop any top-level keys explicitly marked PRESERVE (do not change this key)
         updates = {k: v for k, v in updates.items() if not _is_preserved_str(v)}
@@ -557,7 +561,7 @@ def _prepare_forcing(config: dict, params: dict, target_file: str, directory: Pa
                 # Older generator versions can write one perturbation as an object.
                 field["perturbations"] = [existing]
 
-        targets.append((field, updates, f"{target_file}[{fieldname!r}]"))
+        targets.append((field, updates, field_path))
 
     return targets
 
@@ -891,7 +895,7 @@ def _apply_field_table(config: dict, params: dict, target_file: str, directory: 
 class _Format:
     matches: Callable[[str], bool]
     parser: type
-    prepare: Callable[[dict, dict, str, Path], list[MergeTarget]] = _merge_at_root
+    prepare: Callable[[dict, dict, str, Path, dict], list[MergeTarget]] = _merge_at_root
     # takes the place of `prepare` and the generic merge, for a file whose parameters are not a merge
     apply: Callable[[dict, dict, str, Path, dict | None], None] | None = None
     # whether ~ (None) can be written, as a null value
@@ -991,7 +995,9 @@ class ConfigFileUpdater:
             fmt.apply(config, param_dict, filename, self.directory, state)
         else:
             case_insensitive_state_prefix = f"{filename}." if is_namelist else None
-            for base, changes, change_path in fmt.prepare(config, param_dict, filename, self.directory):
+            if state is None:
+                state = {}
+            for base, changes, change_path in fmt.prepare(config, param_dict, filename, self.directory, state):
                 # the changes as they will be written, e.g. without the perturbations marked REMOVE
                 if not (fmt.accepts_none or is_namelist):
                     _refuse_none(changes, change_path)
