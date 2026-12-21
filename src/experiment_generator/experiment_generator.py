@@ -105,10 +105,14 @@ class ExperimentGenerator(BaseExperiment):
             targets.check_config(
                 self.control_branch_name, self.directory, self.indata.get("Control_Experiment") or {}, source=source
             )
-            if self.keep_uuid:
-                targets.check_generated(
-                    self.control_branch_name, self.directory, before_checkout=True, new_branch=True, source=source
-                )
+            targets.check_generated(
+                self.control_branch_name,
+                self.directory,
+                before_checkout=True,
+                new_branch=True,
+                keep_uuid=self.keep_uuid,
+                source=source,
+            )
             source.rename(self.directory)
 
         with chdir(self.directory):

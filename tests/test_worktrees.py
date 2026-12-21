@@ -999,3 +999,18 @@ def test_launch_command_preserves_the_verified_lab(test_path, real_payu, monkeyp
         monkeypatch.chdir(directory)
         lab = Laboratory("test", directory / "config.yaml", lab_path)
         assert Path(lab.archive_path) == (directory / "archive").resolve(strict=True).parent
+
+
+def test_new_uuid_does_not_replace_an_unrelated_fixed_archive(test_path, real_payu):
+    archive = test_path / "lab" / "archive" / "existing"
+    archive.mkdir(parents=True)
+    metadata = archive / "metadata.yaml"
+    metadata.write_text("experiment_uuid: another-experiment\n")
+    changes = real_payu["Perturbation_Experiment"]["Parameter_block1"]["config.yaml"]
+    changes["experiment"] = ["existing", "other"]
+
+    with pytest.raises(pert_exp.WorktreeTargetError, match="existing.*UUID"):
+        ExperimentGenerator(real_payu).run()
+
+    assert metadata.read_text() == "experiment_uuid: another-experiment\n"
+    assert "first" not in branch_heads(test_path)

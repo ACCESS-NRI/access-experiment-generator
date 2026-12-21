@@ -145,7 +145,11 @@ class _WorktreeTargets:
         self._check_control(branch, directory, config)
         lab = self._laboratory(directory, config)
         metadata = Metadata(lab / "archive", config_path=config_path, branch=branch, control_path=source or directory)
-        if metadata.enabled and not (config.get("experiment") or "").strip():
+        fixed_name = (config.get("experiment") or "").strip()
+        fresh_uuid = new_branch and (not keep_uuid or not metadata.uuid or metadata.uuid == HARD_SWEPT_UUID)
+        if before_checkout and metadata.enabled and fresh_uuid and not fixed_name:
+            return  # No predictable automatic name until Payu generates the UUID.
+        if metadata.enabled and not fixed_name:
             if not metadata.uuid or metadata.uuid == HARD_SWEPT_UUID:
                 if before_checkout:
                     return  # Payu has yet to assign the UUID.
@@ -169,7 +173,7 @@ class _WorktreeTargets:
             before_checkout
             and metadata.enabled
             and archive.exists()
-            and not metadata.has_archive(metadata.experiment_name)
+            and (fresh_uuid or not metadata.has_archive(metadata.experiment_name))
         ):
             # keep_uuid can select the generated name even when Payu rejected the UUID
             # in its existing archive. The owner may not be part of the current plan.
@@ -297,7 +301,14 @@ class PerturbationExperiment(BaseExperiment):
         for filename, params in files.items():
             if Path(filename) == Path("config.yaml") and isinstance(params, Mapping):
                 names.update({key: params[key] for key in ("experiment", "experiment_prefix") if key in params})
+
+        def check_identity():
+            targets.check_generated(
+                branch, directory, before_checkout=True, new_branch=new or self.new_uuid, keep_uuid=self.keep_uuid
+            )
+
         if not names:
+            check_identity()
             yield
             return
 
@@ -306,8 +317,7 @@ class PerturbationExperiment(BaseExperiment):
         link = path.readlink() if path.is_symlink() else None
         self._apply_updates({"config.yaml": names}, directory=directory)
         try:
-            if not new or self.keep_uuid:
-                targets.check_generated(branch, directory, before_checkout=True, new_branch=new)
+            check_identity()
             yield
         except Exception as error:
             # A refused rename must leave a clean checkout so the corrected plan can run.
@@ -440,10 +450,14 @@ class PerturbationExperiment(BaseExperiment):
                     # New worktrees inherit the control configuration.
                     path = self._worktree_path(definition.branch_name)
                     targets.check_config(definition.branch_name, path, definition.file_params, source=self.directory)
-                    if self.keep_uuid:
-                        targets.check_generated(
-                            definition.branch_name, path, before_checkout=True, new_branch=True, source=self.directory
-                        )
+                    targets.check_generated(
+                        definition.branch_name,
+                        path,
+                        before_checkout=True,
+                        new_branch=True,
+                        keep_uuid=self.keep_uuid,
+                        source=self.directory,
+                    )
 
         # setup each experiment (create branch names and print actions)
         experiment_directories = []
