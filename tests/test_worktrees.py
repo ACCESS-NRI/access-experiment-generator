@@ -405,3 +405,18 @@ def test_branch_string_does_not_create_one_worktree_per_character(test_path, che
         pert_exp.PerturbationExperiment(test_path / REPO_DIR, plan).manage_perturb_expt()
 
     assert checkout_calls == []
+
+
+def test_missing_worktree_registered_to_another_branch_is_preserved(test_path, checkout_calls):
+    repo = git.Repo(test_path / REPO_DIR)
+    path = test_path / "first" / REPO_DIR
+    repo.git.worktree("add", "-b", "other", str(path), CONTROL_BRANCH)
+    path.rename(test_path / "temporarily-away")
+    before = repo.git.worktree("list", "--porcelain", "-z")
+
+    with pytest.raises(RuntimeError, match="unexpected branch"):
+        generate(test_path, ["first"])
+
+    assert repo.git.worktree("list", "--porcelain", "-z") == before
+    assert not path.exists()
+    assert checkout_calls == []
