@@ -68,6 +68,10 @@ an archive. The generator also rejects nested destinations such as `suite` and `
 parent could otherwise move files belonging to the other experiment.
 The check covers the current plan and configuration. Rerun it if you change the laboratory or naming settings.
 
+Set `experiment_prefix` in the plan before creating a branch so payu uses that name for its first
+archive. For an existing experiment, a rename without a matching archive stops generation unless you
+explicitly choose a UUID policy. Keeping a UUID does not move the old archive.
+
 Leave `control` unset in `config.yaml` and in the plan. Payu then reads each worktree's own branch
 and metadata. An explicit `control` must be the absolute path of that checkout.
 

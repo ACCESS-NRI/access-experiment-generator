@@ -1,10 +1,12 @@
 import os
 import pwd
 import warnings
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from collections.abc import Mapping  # , Sequence  # , Hashable
 from payu.branch import checkout_branch
+from payu.errors import PayuRuntimeError
 from payu.fsops import read_config
 from payu.metadata import HARD_SWEPT_UUID, Metadata
 from .base_experiment import BaseExperiment
@@ -132,6 +134,7 @@ class _WorktreeTargets:
         directory: Path,
         *,
         before_checkout: bool = False,
+        keep_uuid: bool = False,
         new_branch: bool = False,
         source: Path | None = None,
     ) -> None:
@@ -154,7 +157,12 @@ class _WorktreeTargets:
                 )
         # Ask Payu to resolve the existing name, including its legacy archive fallback.
         # setup() would also be allowed to generate a fresh UUID.
-        metadata.set_experiment_name(keep_uuid=True, is_new_experiment=new_branch)
+        try:
+            # Preflight must inspect the candidate even if Payu has yet to create it.
+            # For a completed checkout honour the plan's actual UUID policy.
+            metadata.set_experiment_name(keep_uuid=before_checkout or keep_uuid, is_new_experiment=new_branch)
+        except PayuRuntimeError as error:
+            raise WorktreeTargetError(f"Branch '{branch}' has no matching archive in {lab / 'archive'}.") from error
         archive = lab / "archive" / metadata.experiment_name
         if (
             before_checkout
@@ -281,7 +289,40 @@ class PerturbationExperiment(BaseExperiment):
             **control_kwargs,
         )
 
-    def _prepare_control_checkout(self, branches, files: dict | None = None) -> str:
+    @contextmanager
+    def _checkout_names(self, branch: str, directory: Path, files: dict, targets: _WorktreeTargets, *, new=False):
+        """Let Payu see the final name when selecting an archive, without creating a second UUID."""
+        names = {}
+        for filename, params in files.items():
+            if Path(filename) == Path("config.yaml") and isinstance(params, Mapping):
+                names.update({key: params[key] for key in ("experiment", "experiment_prefix") if key in params})
+        if not names:
+            yield
+            return
+
+        path = directory / "config.yaml"
+        original = path.read_bytes()
+        link = path.readlink() if path.is_symlink() else None
+        self._apply_updates({"config.yaml": names}, directory=directory)
+        try:
+            if not new or self.keep_uuid:
+                targets.check_generated(branch, directory, before_checkout=True, new_branch=new)
+            yield
+        except Exception as error:
+            # A refused rename must leave a clean checkout so the corrected plan can run.
+            if link is not None and not path.is_symlink():
+                path.unlink()
+                path.symlink_to(link)
+            elif link is None and path.read_bytes() != original:
+                path.write_bytes(original)
+            if isinstance(error, PayuRuntimeError) and "No archive matching" in str(error):
+                raise WorktreeTargetError(
+                    f"Branch '{branch}' has no matching archive for the requested name. "
+                    "Keep the original name or explicitly select the intended UUID policy."
+                ) from error
+            raise
+
+    def _prepare_control_checkout(self, branches, files: dict | None = None) -> tuple[str, _WorktreeTargets]:
         """Protect the control checkout before switching or committing in worktree mode."""
         if self.control_branch_name not in branches:
             raise ValueError(f"Control branch '{self.control_branch_name}' is missing from {self.directory}.")
@@ -297,7 +338,7 @@ class PerturbationExperiment(BaseExperiment):
         targets = _WorktreeTargets(self.directory, self.lab_path, self.model_type)
         targets.check_config(self.control_branch_name, self.directory, files or {})
         self._check_existing_targets(targets)
-        return previous
+        return previous, targets
 
     def _check_existing_targets(self, targets: _WorktreeTargets) -> None:
         """Payu copies metadata during checkout, so inspect all available destinations first."""
@@ -333,8 +374,10 @@ class PerturbationExperiment(BaseExperiment):
         # Ensure we are on the control branch
         branch_names = {i.name for i in self.gitrepository.repo.branches}
         if self.use_worktrees:
-            self._prepare_control_checkout(branch_names, control_data)
-        if self.control_branch_name in branch_names:
+            _, targets = self._prepare_control_checkout(branch_names, control_data)
+            with self._checkout_names(self.control_branch_name, self.directory, control_data, targets):
+                self._checkout_existing_branch(self.control_branch_name)
+        elif self.control_branch_name in branch_names:
             self._checkout_existing_branch(self.control_branch_name)
 
         state = self.state_store.load_state(self.control_branch_name)
@@ -389,7 +432,7 @@ class PerturbationExperiment(BaseExperiment):
         if self.use_worktrees:
             self._prepare_worktrees(experiment_definitions, local_branches)
             targets = _WorktreeTargets(self.directory, self.lab_path, self.model_type)
-            targets.check_generated(self.control_branch_name, self.directory)
+            targets.check_generated(self.control_branch_name, self.directory, keep_uuid=self.keep_uuid)
             targets.check_links(self.control_branch_name, self.directory)
             for definition in experiment_definitions:
                 if definition.branch_name not in local_branches:
@@ -427,7 +470,7 @@ class PerturbationExperiment(BaseExperiment):
             commit_message = f"Updated perturbation files: {modified_files}"
             gitrepository.commit(commit_message, modified_files)
             if self.use_worktrees:
-                targets.check_generated(branch, directory)
+                targets.check_generated(branch, directory, keep_uuid=self.keep_uuid)
             experiment_directories.append(directory)
 
         if self.use_worktrees and experiment_directories:
@@ -759,7 +802,7 @@ class PerturbationExperiment(BaseExperiment):
             self._worktree_path(branch_name)
 
         # Control_Experiment may have been omitted, and the previous plan may have used other branches.
-        previous = self._prepare_control_checkout(local_branches)
+        previous, _ = self._prepare_control_checkout(local_branches)
         if previous != self.control_branch_name:
             print(f"-- Restoring Payu links for {self.control_branch_name} after switching from {previous}.")
             self._checkout_existing_branch(self.control_branch_name)
@@ -823,21 +866,23 @@ class PerturbationExperiment(BaseExperiment):
             targets.check_config(branch_name, path, expt_def.file_params)
             targets.check_generated(branch_name, path, before_checkout=True)
             targets.check_links(branch_name, path)
-            print(f"-- Branch {branch_name} already exists, using its worktree {path}!")
-            self._checkout_existing_branch(branch_name, path)
-        else:
-            print(f"-- Creating branch {branch_name} from {self.control_branch_name} in worktree {path}!")
-            self._run_checkout(
-                path,
-                branch_name=branch_name,
-                is_new_branch=True,
-                keep_uuid=self.keep_uuid,
-                start_point=self.control_branch_name,
-                restart_path=self.restart_path,
-                config_path=path / "config.yaml",
-                control_path=path,
-                model_type=self.model_type,
-                lab_path=self.lab_path,
-                parent_experiment=self.parent_experiment,
-            )
+        with self._checkout_names(branch_name, path, expt_def.file_params, targets, new=not branch_existed):
+            if branch_existed:
+                print(f"-- Branch {branch_name} already exists, using its worktree {path}!")
+                self._checkout_existing_branch(branch_name, path)
+            else:
+                print(f"-- Creating branch {branch_name} from {self.control_branch_name} in worktree {path}!")
+                self._run_checkout(
+                    path,
+                    branch_name=branch_name,
+                    is_new_branch=True,
+                    keep_uuid=self.keep_uuid,
+                    start_point=self.control_branch_name,
+                    restart_path=self.restart_path,
+                    config_path=path / "config.yaml",
+                    control_path=path,
+                    model_type=self.model_type,
+                    lab_path=self.lab_path,
+                    parent_experiment=self.parent_experiment,
+                )
         return path

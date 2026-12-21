@@ -683,6 +683,7 @@ def test_cli_explains_conflict_and_next_step(test_path, checkout_calls, monkeypa
 repository_directory: {REPO_DIR}
 model_type: test
 use_worktrees: true
+keep_uuid: true
 lab_path: ../lab
 Control_Experiment: {{}}
 Perturbation_Experiment:
@@ -737,7 +738,7 @@ def test_destination_check_does_not_initialise_a_laboratory(test_path, monkeypat
     monkeypatch.setattr(Laboratory, "__init__", lambda *args, **kwargs: pytest.fail("Unexpected Payu initialisation"))
     control = test_path / REPO_DIR
     targets = pert_exp._WorktreeTargets(control, None, "test")
-    targets.check_generated(CONTROL_BRANCH, control)
+    targets.check_generated(CONTROL_BRANCH, control, keep_uuid=True)
     assert {path.parent.name for path in targets.targets} == {"archive", "work"}
 
 
@@ -906,3 +907,60 @@ def test_new_branch_with_inherited_uuid_checks_archive_before_checkout(test_path
         ExperimentGenerator(real_payu).run()
     assert metadata.read_text() == "experiment_uuid: another-experiment\n"
     assert "first" not in branch_heads(test_path)
+
+
+def test_new_prefix_is_ready_for_normal_payu_and_default_reruns(test_path, real_payu):
+    from payu.metadata import Metadata
+
+    plan = real_payu
+    changes = plan["Perturbation_Experiment"]["Parameter_block1"]["config.yaml"]
+    changes["experiment_prefix"] = ["ice", "ocean"]
+    ExperimentGenerator(plan).run()
+    heads = branch_heads(test_path)
+    for branch, prefix in [("first", "ice"), ("second", "ocean")]:
+        directory = test_path / branch / REPO_DIR
+        metadata = Metadata(test_path / "lab" / "archive", config_path=directory / "config.yaml")
+        metadata.set_experiment_name()
+        assert metadata.experiment_name.startswith(f"{prefix}-{branch}-")
+        assert (directory / "archive").resolve(strict=True) == metadata.lab_archive_path / metadata.experiment_name
+
+    plan.update(new_uuid=False, keep_uuid=False)
+    ExperimentGenerator(plan).run()
+    assert branch_heads(test_path) == heads
+
+
+def test_rename_respects_existing_uuid_policy(test_path, real_payu, capsys):
+    plan = real_payu
+    ExperimentGenerator(plan).run()
+    capsys.readouterr()
+    first = test_path / "first" / REPO_DIR
+    heads = branch_heads(test_path)
+    original = (first / "config.yaml").read_bytes()
+    uuid = YAMLParser().load(first / "metadata.yaml")["experiment_uuid"]
+    changes = plan["Perturbation_Experiment"]["Parameter_block1"]["config.yaml"]
+    changes["experiment_prefix"] = "renamed"
+    plan.update(new_uuid=False, keep_uuid=False)
+
+    with pytest.raises(pert_exp.WorktreeTargetError, match="first.*archive"):
+        ExperimentGenerator(plan).run()
+    assert "directories are separate" not in capsys.readouterr().out
+    assert branch_heads(test_path) == heads
+    assert (first / "config.yaml").read_bytes() == original
+
+    plan["keep_uuid"] = True
+    ExperimentGenerator(plan).run()
+    assert (first / "archive").resolve(strict=True).name == f"renamed-first-{uuid[:8]}"
+    assert YAMLParser().load(first / "metadata.yaml")["experiment_uuid"] == uuid
+
+
+def test_control_prefix_is_applied_before_payu_checkout(test_path, real_payu):
+    plan = real_payu
+    plan["Control_Experiment"] = {"config.yaml": {"experiment_prefix": "base"}}
+    ExperimentGenerator(plan).run()
+    for branch, parent in [(CONTROL_BRANCH, test_path), ("first", test_path / "first")]:
+        archive = (parent / REPO_DIR / "archive").resolve(strict=True)
+        assert archive.name.startswith(f"base-{branch}-")
+    heads = branch_heads(test_path)
+    plan.update(new_uuid=False, keep_uuid=False)
+    ExperimentGenerator(plan).run()
+    assert branch_heads(test_path) == heads
