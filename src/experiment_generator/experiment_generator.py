@@ -1,6 +1,12 @@
+from contextlib import chdir
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import payu.branch
 from payu.branch import clone
+from payu.git_utils import git_clone
 from payu.models import index as model_index
-from .perturbation_experiment import PerturbationExperiment
+from .perturbation_experiment import PerturbationExperiment, _WorktreeTargets
 from .base_experiment import BaseExperiment
 
 # directly use Payu api
@@ -63,6 +69,8 @@ class ExperimentGenerator(BaseExperiment):
         """
         if self.directory.exists():
             print(f"-- Test dir: {self.directory} already exists, hence not cloning {self.repository_url}")
+        elif self.use_worktrees:
+            self._clone_worktree_control()
         else:
             clone(
                 repository=self.repository_url,
@@ -76,4 +84,43 @@ class ExperimentGenerator(BaseExperiment):
                 restart_path=self.restart_path,
                 parent_experiment=self.parent_experiment,
                 start_point=self.start_point,
+            )
+
+    def _clone_worktree_control(self) -> None:
+        """Validate the selected revision before Payu can write to a configured control directory."""
+        payu.branch.validate_repo_url(self.repository_url)
+        restart = payu.branch.check_restart(Path(self.restart_path)) if self.restart_path else None
+        self.directory.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=self.directory.parent) as staging:
+            source = Path(staging) / self.directory.name
+            repo = git_clone(self.repository_url, source, self.existing_branch).repo
+            if self.start_point:
+                start = self.start_point
+                if start not in repo.heads and f"origin/{start}" in repo.refs:
+                    start = f"origin/{start}"
+                repo.git.checkout("--detach", repo.commit(start).hexsha)
+            revision = repo.head.commit.hexsha
+            payu.branch.check_config_path(source / "config.yaml")
+            targets = _WorktreeTargets(self.directory, self.lab_path, self.model_type)
+            targets.check_config(
+                self.control_branch_name, self.directory, self.indata.get("Control_Experiment") or {}, source=source
+            )
+            if self.keep_uuid:
+                targets.check_generated(
+                    self.control_branch_name, self.directory, before_checkout=True, new_branch=True, source=source
+                )
+            source.rename(self.directory)
+
+        with chdir(self.directory):
+            payu.branch.checkout_branch(
+                branch_name=self.control_branch_name,
+                is_new_branch=True,
+                keep_uuid=self.keep_uuid,
+                start_point=revision,
+                restart_path=restart,
+                config_path=Path(self.config_path) if self.config_path else None,
+                control_path=self.directory,
+                model_type=self.model_type,
+                lab_path=self.lab_path,
+                parent_experiment=self.parent_experiment,
             )

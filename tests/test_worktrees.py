@@ -858,3 +858,51 @@ def test_archive_owned_by_an_omitted_branch_is_not_overwritten(test_path, real_p
     with pytest.raises(pert_exp.WorktreeTargetError, match="archive.*UUID"):
         ExperimentGenerator(real_payu).run()
     assert metadata.read_bytes() == before
+
+
+@pytest.mark.parametrize("redirect", [True, False])
+def test_fresh_clone_checks_the_selected_start_before_payu(test_path, checkout_calls, monkeypatch, redirect):
+    import payu.branch
+    import experiment_generator.experiment_generator as generator
+
+    monkeypatch.setattr(generator, "clone", payu.branch.clone)
+    monkeypatch.setattr(payu.branch, "checkout_branch", pert_exp.checkout_branch)
+    source = test_path / REPO_DIR
+    repo = git.Repo(source)
+    config = source / "config.yaml"
+    if redirect:
+        config.write_text(config.read_text() + f"control: {source}\n")
+    else:
+        config.write_text(config.read_text() + "ncpus: 4\n")
+    repo.index.add(["config.yaml"])
+    selected = repo.index.commit("Select a non-default start")
+    plan = make_indata(test_path / "new", ["first"])
+    plan.update(
+        repository_url=str(source), existing_branch="main", control_branch_name="trial", start_point=selected.hexsha
+    )
+    experiment = ExperimentGenerator(plan)
+    experiment._create_test_path()
+    if redirect:
+        with pytest.raises(pert_exp.WorktreeTargetError, match="control.*config.yaml"):
+            experiment._clone_repository()
+        assert checkout_calls == []
+        assert not experiment.directory.exists()
+    else:
+        experiment._clone_repository()
+        assert git.Repo(experiment.directory).active_branch.name == "trial"
+        assert git.Repo(experiment.directory).head.commit.hexsha == selected.hexsha
+
+
+def test_new_branch_with_inherited_uuid_checks_archive_before_checkout(test_path, real_payu):
+    real_payu.update(new_uuid=False, keep_uuid=True)
+    lab = test_path / "lab"
+    victim = lab / "archive" / "other"
+    victim.mkdir(parents=True)
+    metadata = victim / "metadata.yaml"
+    metadata.write_text("experiment_uuid: another-experiment\n")
+    alias = victim.parent / f"{REPO_DIR}-first-12345678"
+    alias.symlink_to(victim, target_is_directory=True)
+    with pytest.raises(pert_exp.WorktreeTargetError, match="archive.*UUID"):
+        ExperimentGenerator(real_payu).run()
+    assert metadata.read_text() == "experiment_uuid: another-experiment\n"
+    assert "first" not in branch_heads(test_path)

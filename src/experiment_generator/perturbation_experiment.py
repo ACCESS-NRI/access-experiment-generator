@@ -126,13 +126,21 @@ class _WorktreeTargets:
         user = config.get("user", pwd.getpwuid(os.getuid()).pw_name)
         return directory / shortpath / user / name
 
-    def check_generated(self, branch: str, directory: Path, *, before_checkout: bool = False) -> None:
+    def check_generated(
+        self,
+        branch: str,
+        directory: Path,
+        *,
+        before_checkout: bool = False,
+        new_branch: bool = False,
+        source: Path | None = None,
+    ) -> None:
         """Resolve known targets before a checkout and require a usable identity afterwards."""
-        config_path = directory / "config.yaml"
+        config_path = (source or directory) / "config.yaml"
         config = read_config(config_path)
         self._check_control(branch, directory, config)
         lab = self._laboratory(directory, config)
-        metadata = Metadata(lab / "archive", config_path=config_path, branch=branch, control_path=directory)
+        metadata = Metadata(lab / "archive", config_path=config_path, branch=branch, control_path=source or directory)
         if metadata.enabled and not (config.get("experiment") or "").strip():
             if not metadata.uuid or metadata.uuid == HARD_SWEPT_UUID:
                 if before_checkout:
@@ -146,7 +154,7 @@ class _WorktreeTargets:
                 )
         # Ask Payu to resolve the existing name, including its legacy archive fallback.
         # setup() would also be allowed to generate a fresh UUID.
-        metadata.set_experiment_name(keep_uuid=True)
+        metadata.set_experiment_name(keep_uuid=True, is_new_experiment=new_branch)
         archive = lab / "archive" / metadata.experiment_name
         if (
             before_checkout
@@ -388,6 +396,10 @@ class PerturbationExperiment(BaseExperiment):
                     # New worktrees inherit the control configuration.
                     path = self._worktree_path(definition.branch_name)
                     targets.check_config(definition.branch_name, path, definition.file_params, source=self.directory)
+                    if self.keep_uuid:
+                        targets.check_generated(
+                            definition.branch_name, path, before_checkout=True, new_branch=True, source=self.directory
+                        )
 
         # setup each experiment (create branch names and print actions)
         experiment_directories = []
