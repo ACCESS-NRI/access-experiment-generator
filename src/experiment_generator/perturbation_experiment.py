@@ -562,7 +562,20 @@ class PerturbationExperiment(BaseExperiment):
                 )
 
         branch_existed = branch_name in local_branches
-        if resolved_path not in worktrees:
+        if resolved_path in worktrees:
+            # A registered path can have been replaced or repurposed since the last run.
+            repo = GitRepository(path).repo
+            if not Path(repo.common_dir).samefile(self.gitrepository.repo.common_dir):
+                raise FileExistsError(f"{path} belongs to a different repository.")
+            if repo.head.is_detached:
+                # A new worktree starts detached at the control commit until Payu creates its branch.
+                if branch_existed or repo.head.commit != repo.commit(self.control_branch_name):
+                    raise RuntimeError(f"Refusing to switch a detached HEAD at {path}.")
+            elif repo.active_branch.name != branch_name:
+                raise RuntimeError(f"{path} is on branch '{repo.active_branch.name}', expected '{branch_name}'.")
+            if repo.is_dirty():
+                raise RuntimeError(f"Commit or stash uncommitted changes in {path} before rerunning the generator.")
+        else:
             if path.exists():
                 raise FileExistsError(
                     f"{path} already exists and is not a worktree of {self.directory}. "

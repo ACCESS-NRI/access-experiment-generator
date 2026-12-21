@@ -49,7 +49,9 @@ the same time. Experiment names and `jobname` are the same as without worktrees,
 control directory's name.
 
 Running the generator again reuses the worktrees, recreates any whose directory was deleted, and moves branches made
-by an earlier run without worktrees into worktrees.
+by an earlier run without worktrees into worktrees. Before rerunning, commit or stash tracked changes in each
+worktree and check out its expected branch. The generator can resume a new worktree left detached at the control
+commit before branch creation.
 
 git checks out a branch in only one worktree, so `git checkout perturb_1` in the control directory fails. `cd` into
 `perturb_1/1deg_jra55_ryf` instead. Give each perturbation a unique Git branch name

@@ -229,3 +229,56 @@ def test_worktree_parent_symlink_cannot_redirect_generation(test_path, checkout_
 
     assert not (target / REPO_DIR).exists()
     assert checkout_calls == []
+
+
+def test_rerun_preserves_uncommitted_worktree_edits(test_path, checkout_calls):
+    generate(test_path, ["first"])
+    heads = branch_heads(test_path)
+    ice = test_path / "first" / REPO_DIR / "ice_in"
+    original = ice.read_text().replace("360", "123")
+    ice.write_text(original)
+    checkout_calls.clear()
+
+    with pytest.raises(RuntimeError, match="uncommitted"):
+        generate(test_path, ["first"])
+
+    assert ice.read_text() == original
+    assert branch_heads(test_path) == heads
+    assert checkout_calls == []
+
+
+def test_worktree_on_another_branch_is_left_alone(test_path, checkout_calls):
+    directory = test_path / "first" / REPO_DIR
+    git.Repo(test_path / REPO_DIR).git.worktree("add", "-b", "other", str(directory), CONTROL_BRANCH)
+
+    with pytest.raises(RuntimeError, match="other"):
+        generate(test_path, ["first"])
+
+    assert git.Repo(directory).active_branch.name == "other"
+    assert checkout_calls == []
+
+
+def test_existing_branch_with_detached_worktree_is_left_alone(test_path, checkout_calls):
+    generate(test_path, ["first"])
+    repo = git.Repo(test_path / "first" / REPO_DIR)
+    repo.git.checkout("--detach")
+    checkout_calls.clear()
+
+    with pytest.raises(RuntimeError, match="detached HEAD"):
+        generate(test_path, ["first"])
+
+    assert repo.head.is_detached
+    assert checkout_calls == []
+
+
+def test_replaced_worktree_with_its_own_repository_is_left_alone(test_path, checkout_calls):
+    generate(test_path, ["first"])
+    path = test_path / "first" / REPO_DIR
+    path.rename(test_path / "moved")
+    git.Repo.init(path)
+    checkout_calls.clear()
+
+    with pytest.raises(FileExistsError, match="different repository"):
+        generate(test_path, ["first"])
+
+    assert checkout_calls == []
