@@ -1,11 +1,11 @@
 import os
+import pwd
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
 from collections.abc import Mapping  # , Sequence  # , Hashable
 from payu.branch import checkout_branch
 from payu.fsops import read_config
-from payu.laboratory import Laboratory
 from payu.metadata import HARD_SWEPT_UUID, Metadata
 from .base_experiment import BaseExperiment
 from payu.git_utils import GitRepository
@@ -75,33 +75,40 @@ class _WorktreeTargets:
                 "Give archive and work separate directories in the Payu laboratory and rerun the generator."
             )
 
-    def _check_name(self, branch: str, directory: Path, config: dict, config_path: Path) -> None:
+    def _check_name(self, branch: str, directory: Path, config: dict) -> None:
         name = config.get("experiment")
         if not name or not name.strip():
             if config.get("metadata", {}).get("enable", True):
                 return  # Payu assigns a branch/UUID name at checkout.
             name = directory.name
 
-        lab = self._laboratory(directory, config_path, config)
+        lab = self._laboratory(directory, config)
         for kind in ("archive", "work"):
             self._reserve(branch, kind, lab / kind / name)
 
-    def _laboratory(self, directory: Path, config_path: Path, config: dict) -> Path:
+    def _laboratory(self, directory: Path, config: dict) -> Path:
+        """Resolve Payu's default path without initialising a laboratory during preflight."""
         if self.lab_path is not None:
             return self.lab_path
-        # Constructing Laboratory sets the process umask even without initialize().
-        previous_umask = os.umask(0o077)
-        try:
-            laboratory = Laboratory(self.model_type, config_path)
-            return directory / laboratory.get_default_lab_path(config)
-        finally:
-            os.umask(previous_umask)
+
+        name = Path(config.get("laboratory", self.model_type or config.get("model")))
+        if name.is_absolute():
+            return name
+
+        # Match Payu's search order and resolve relative paths in the future checkout.
+        if "shortpath" in config:
+            shortpath = Path(config["shortpath"])
+        else:
+            base = next(path for path in (Path("/short"), Path("/scratch"), Path(".")) if path.exists())
+            shortpath = base / config.get("project", os.environ.get("PROJECT", ""))
+        user = config.get("user", pwd.getpwuid(os.getuid()).pw_name)
+        return directory / shortpath / user / name
 
     def check_generated(self, branch: str, directory: Path) -> None:
         """Check the saved configuration even when Payu has not created the work link yet."""
         config_path = directory / "config.yaml"
         config = read_config(config_path)
-        lab = self._laboratory(directory, config_path, config)
+        lab = self._laboratory(directory, config)
         metadata = Metadata(lab / "archive", config_path=config_path, branch=branch, control_path=directory)
         if metadata.enabled and not (config.get("experiment") or "").strip():
             if not metadata.uuid or metadata.uuid == HARD_SWEPT_UUID:
@@ -124,14 +131,14 @@ class _WorktreeTargets:
         # For a new branch, read the control files but resolve shortpath in the future worktree.
         config_path = (source or directory) / "config.yaml"
         config = read_config(config_path)
-        self._check_name(branch, directory, config, config_path)
+        self._check_name(branch, directory, config)
         for filename, params in files.items():
             if Path(filename) == Path("config.yaml") and isinstance(params, Mapping):
                 keys = {"experiment", "metadata", "laboratory", "shortpath", "project", "user"}
                 changes = {k: v for k, v in params.items() if k in keys}
                 if changes:
                     update_config_entries(config, changes)
-                    self._check_name(branch, directory, config, config_path)
+                    self._check_name(branch, directory, config)
 
     def check_links(self, branch: str, directory: Path) -> None:
         # Payu can also select a legacy archive. The work link may not exist until setup.

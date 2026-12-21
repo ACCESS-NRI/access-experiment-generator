@@ -8,12 +8,14 @@ the laboratory, metadata and archive symlinks with Payu's local test model.
 import os
 import shutil
 from pathlib import Path
+from unittest.mock import Mock
 
 import git
 import pytest
 from access.config import FortranNMLParser, YAMLParser
 from payu.branch import checkout_branch
 from payu.git_utils import GitRepository
+from payu.laboratory import Laboratory
 
 import experiment_generator.perturbation_experiment as pert_exp
 from experiment_generator.config_file_updater import ConfigFileUpdater
@@ -435,7 +437,9 @@ def real_payu(test_path, checkout_calls, monkeypatch):
     monkeypatch.setattr(pert_exp, "checkout_branch", checkout_branch)
     control = test_path / REPO_DIR
     config = control / "config.yaml"
-    config.write_text(config.read_text() + "model: test\numask: 63\n")
+    # Isolate Payu's process-wide permission change from the pytest process.
+    monkeypatch.setattr("payu.laboratory.os", Mock(wraps=os, environ=os.environ, umask=Mock()))
+    config.write_text(config.read_text() + "model: test\n")
     repo = git.Repo(control)
     repo.index.add(["config.yaml"])
     repo.index.commit("Configure the Payu test model")
@@ -443,12 +447,7 @@ def real_payu(test_path, checkout_calls, monkeypatch):
     plan.update(
         model_type="test", lab_path=str(test_path / "lab"), new_uuid=True, keep_uuid=False, Control_Experiment={}
     )
-    # Payu sets the process umask while initialising its laboratory.
-    old_umask = os.umask(0o077)
-    try:
-        yield plan
-    finally:
-        os.umask(old_umask)
+    return plan
 
 
 @pytest.mark.parametrize("environment", [False, True])
@@ -715,3 +714,32 @@ def test_missing_perturbation_uuid_points_to_the_affected_branch(test_path, chec
     with pytest.raises(pert_exp.WorktreeTargetError, match="first.*metadata.yaml") as exc:
         generate(test_path, ["first"])
     assert "Control_Experiment" not in str(exc.value)
+
+
+def test_destination_check_does_not_initialise_a_laboratory(test_path, monkeypatch):
+    monkeypatch.delenv("PAYU_LAB_PATH", raising=False)
+    monkeypatch.setattr(Laboratory, "__init__", lambda *args, **kwargs: pytest.fail("Unexpected Payu initialisation"))
+    control = test_path / REPO_DIR
+    targets = pert_exp._WorktreeTargets(control, None, "test")
+    targets.check_generated(CONTROL_BRANCH, control)
+    assert {path.parent.name for path in targets.targets} == {"archive", "work"}
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        "",
+        "project: example\nuser: alice\nlaboratory: ocean\n",
+        "shortpath: ../storage\nuser: bob\n",
+        "laboratory: /example/absolute/lab\n",
+    ],
+)
+def test_preflight_matches_payu_laboratory_paths(test_path, real_payu, monkeypatch, settings):
+    monkeypatch.setenv("PROJECT", "default_project")
+    control = test_path / REPO_DIR
+    config_path = control / "config.yaml"
+    config_path.write_text(config_path.read_text() + settings)
+    config = YAMLParser().load(config_path)
+    expected = Laboratory("test", config_path).basepath
+    targets = pert_exp._WorktreeTargets(control, None, "test")
+    assert targets._laboratory(control, config) == control / expected
