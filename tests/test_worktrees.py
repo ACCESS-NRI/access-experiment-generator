@@ -435,6 +435,8 @@ def real_payu(test_path, checkout_calls, monkeypatch):
     """Exercise Payu's test model in a local laboratory, without submitting jobs."""
     monkeypatch.delenv("PAYU_LAB_PATH", raising=False)
     monkeypatch.setattr(pert_exp, "checkout_branch", checkout_branch)
+    # Template fields are incidental to the real metadata and archive behaviour under test.
+    monkeypatch.setattr("payu.metadata.get_schema_from_github", lambda: {"properties": {}})
     control = test_path / REPO_DIR
     config = control / "config.yaml"
     # Isolate Payu's process-wide permission change from the pytest process.
@@ -757,3 +759,12 @@ def test_preflight_matches_payu_laboratory_paths(test_path, real_payu, monkeypat
     expected = Laboratory("test", config_path).basepath
     targets = pert_exp._WorktreeTargets(control, None, "test")
     assert targets._laboratory(control, config) == control / expected
+
+
+def test_real_payu_generation_does_not_fetch_the_schema(real_payu, monkeypatch):
+    def reject_request(*args, **kwargs):
+        pytest.fail("Unexpected HTTP request during local generation")
+
+    monkeypatch.setattr("requests.sessions.Session.request", reject_request)
+    ExperimentGenerator(real_payu).run()
+    assert (Path(real_payu["test_path"]) / "first" / REPO_DIR / "metadata.yaml").is_file()
