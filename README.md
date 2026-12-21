@@ -159,14 +159,19 @@ git diff ctrl -- ice/cice_in.nml
 ```
 
 ### With `use_worktrees: true`
-Each perturbation branch is checked out in its own directory, a git worktree that shares the control directory's
-repository. Before running concurrently, check that each experiment has distinct payu `archive` and `work`
-destinations. Leave metadata enabled and omit the fixed `experiment` name for automatic naming.
+Set `use_worktrees: true` in your YAML plan and run the generator as usual. It checks the payu
+`archive` and `work` directories for the control and all perturbations in the plan automatically.
+On success it lists the experiment directories. You can run the first perturbation as follows.
 
 ```bash
 cd my-experiment/perturb_1/1deg_jra55_ryf
 git diff ctrl -- ice/cice_in.nml
 payu run
 ```
-git checks out a branch in only one worktree, so `git checkout perturb_1` in the control directory fails in this mode.
+
+If two experiments would write to the same location, the generator stops and names both branches
+and the shared path. [Resolve the conflict](documentation/docs/pages/Yaml-guide.md#perturbation-directories-with-use_worktrees)
+and rerun the generator before starting the experiments.
+
+Git checks out a branch in only one worktree, so use the listed directory instead of `git checkout perturb_1` in the control directory.
 The [ACCESS experiment runner](https://github.com/ACCESS-NRI/access-experiment-runner) does not support this layout yet.

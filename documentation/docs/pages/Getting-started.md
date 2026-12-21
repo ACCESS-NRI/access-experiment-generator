@@ -5,7 +5,6 @@
 
 The generator requires Python 3.11 or later and payu 1.4.0 or later.
 
-
 ### Option A – on Gadi, NCI (recommended for users)
 
 The `experiment-generator` is installed in the `payu-dev` conda environment (hopefully to be installed in `payu` conda environemnt soon), hence loading `payu/dev` would directly make `experiment-generator` available for use.
@@ -95,8 +94,9 @@ You’ll get,
 - a `ctrl` branch without edits
 - `perturb_1`, `perturb_2` branches with their respective parameter values committed
 
-All branches share the `my-experiment/1deg_jra55_ryf` directory. To give each perturbation branch its own directory,
-so that several experiments can run at the same time, add `use_worktrees: true` to the YAML. See the
+By default, all branches share `my-experiment/1deg_jra55_ryf`. To run several experiments at once,
+set `use_worktrees: true` in the YAML plan. The generator automatically checks the payu directories
+and lists the worktrees you can run from. See the
 [YAML guide](Yaml-guide.md#perturbation-directories-with-use_worktrees).
 
 

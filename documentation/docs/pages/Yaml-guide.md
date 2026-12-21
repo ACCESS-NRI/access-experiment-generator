@@ -44,11 +44,26 @@ prototype-0.1.0/                     # test_path
     └── 1deg_jra55_ryf/              # worktree on branch perturb_2
 ```
 
-Before running experiments concurrently, check that each has distinct `archive` and `work` destinations.
-Keep payu metadata enabled and omit the fixed `experiment` name for automatic branch-based naming.
-The generator checks names and available links for the control and perturbations in the current plan.
-Within one laboratory, it stops if experiments inherit the same `experiment: shared` or use the same directory name
-with `metadata: {enable: false}`. Each worktree keeps the control directory's name and `jobname`.
+Run the generator as usual. It automatically checks where payu will store output (`archive`) and
+working files (`work`) for the control and every perturbation in this plan. It uses payu metadata
+even if the `work` link does not exist yet. For the example above, the generator confirms the check
+and lists the experiment directories.
+
+```text
+-- Payu archive and work directories are separate for all 3 experiments in this plan.
+-- Perturbation experiment directories:
+   /path/to/prototype-0.1.0/perturb_1/1deg_jra55_ryf
+   /path/to/prototype-0.1.0/perturb_2/1deg_jra55_ryf
+```
+
+Run each experiment from its listed directory. Each worktree keeps the
+control directory's name and `jobname`.
+
+**If generation stops with a shared path**, the error names the two branches and the directory they
+would share. For example, if both inherit `experiment: shared` from `config.yaml`, remove that fixed
+name and leave metadata enabled so payu names each experiment automatically. If you set names in
+the YAML plan, give each branch a different name. Rerun the generator after correcting the settings.
+The check covers the current plan and configuration. Rerun it if you change the laboratory or naming settings.
 
 A relative `lab_path: ../lab` is resolved from the control directory. In the example above, all three
 experiments use `prototype-0.1.0/lab`. The `PAYU_LAB_PATH` environment variable takes precedence and

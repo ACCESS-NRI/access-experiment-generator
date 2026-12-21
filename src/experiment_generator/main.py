@@ -5,6 +5,7 @@ from pathlib import Path
 
 from access.config import YAMLParser
 from .experiment_generator import ExperimentGenerator
+from .perturbation_experiment import WorktreeTargetError
 
 
 def get_version() -> str:
@@ -75,7 +76,10 @@ def main():
 
     # Run the experiment generator
     generator = ExperimentGenerator(indata)
-    generator.run()
+    try:
+        generator.run()
+    except WorktreeTargetError as error:
+        parser.error(str(error))
 
 
 if __name__ == "__main__":

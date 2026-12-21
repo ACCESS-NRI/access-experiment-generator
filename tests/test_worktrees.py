@@ -37,7 +37,9 @@ def test_path(tmp_path: Path) -> Path:
 
     (control_directory / "config.yaml").write_text(f"queue: normal\njobname: {REPO_DIR}\n")
     (control_directory / "ice_in").write_text("&setup_nml\n  diagfreq = 960\n/\n")
-    repo.index.add(["config.yaml", "ice_in"])
+    # Supply the UUID that Git-only checkouts would normally inherit from Payu.
+    (control_directory / "metadata.yaml").write_text("experiment_uuid: 12345678-1234-4234-8234-123456789abc\n")
+    repo.index.add(["config.yaml", "ice_in", "metadata.yaml"])
     repo.index.commit("Initial commit")
     repo.create_head(CONTROL_BRANCH).checkout()
 
@@ -602,3 +604,114 @@ def test_relative_shortpath_uses_the_future_checkout_directory(test_path, real_p
     for parent in (test_path, test_path / "first", test_path / "second"):
         archive = (parent / REPO_DIR / "archive").resolve(strict=True)
         assert archive.is_relative_to(parent / "local")
+
+
+def test_verified_destinations_are_reported_without_work_links(test_path, real_payu, capsys):
+    ExperimentGenerator(real_payu).run()
+
+    output = capsys.readouterr().out
+    assert "Payu archive and work directories are separate for all 3 experiments in this plan." in output
+    for name in ["first", "second"]:
+        path = test_path / name / REPO_DIR
+        assert not (path / "work").is_symlink()
+        assert str(path) in output
+
+
+def test_missing_work_links_do_not_hide_a_future_collision(test_path, real_payu, capsys):
+    ExperimentGenerator(real_payu).run()
+    capsys.readouterr()
+    # Payu creates a local work link only once its destination exists. Two aliases
+    # in the laboratory can already point to the same future work directory.
+    work = test_path / "lab" / "work"
+    work.mkdir(exist_ok=True)
+    shared = work / "shared"
+    for branch in ["first", "second"]:
+        path = test_path / branch / REPO_DIR
+        name = (path / "archive").resolve(strict=True).name
+        (work / name).symlink_to(shared, target_is_directory=True)
+        assert not (path / "work").is_symlink()
+
+    real_payu.update(new_uuid=False, keep_uuid=True)
+    with pytest.raises(ValueError, match="first.*second.*work") as exc:
+        ExperimentGenerator(real_payu).run()
+    assert str(shared) in str(exc.value)
+    assert "rerun" in str(exc.value)
+    assert "directories are separate" not in capsys.readouterr().out
+    assert not shared.exists()
+
+
+def test_default_mode_does_not_report_worktree_checks(test_path, checkout_calls, capsys):
+    generate(test_path, ["first"], use_worktrees=False)
+    assert "directories are separate" not in capsys.readouterr().out
+
+
+def test_missing_control_uuid_does_not_report_success(test_path, checkout_calls, capsys):
+    repo = git.Repo(test_path / REPO_DIR)
+    repo.index.remove(["metadata.yaml"], working_tree=True)
+    repo.index.commit("Use an uninitialised control checkout")
+
+    with pytest.raises(pert_exp.WorktreeTargetError, match="ctrl.*Control_Experiment"):
+        generate(test_path, ["first"])
+
+    assert checkout_calls == []
+    assert "directories are separate" not in capsys.readouterr().out
+
+
+def test_cli_explains_conflict_and_next_step(test_path, checkout_calls, monkeypatch, capsys):
+    import sys
+
+    from experiment_generator.main import main
+
+    plan = test_path / "plan.yaml"
+    plan.write_text(
+        f"""test_path: {test_path}
+repository_directory: {REPO_DIR}
+model_type: test
+use_worktrees: true
+lab_path: ../lab
+Control_Experiment: {{}}
+Perturbation_Experiment:
+  block:
+    branches: [first, second]
+    config.yaml:
+      experiment: shared
+"""
+    )
+    monkeypatch.delenv("PAYU_LAB_PATH", raising=False)
+    monkeypatch.setattr(sys, "argv", ["experiment-generator", "-i", str(plan)])
+    with pytest.raises(SystemExit) as exc:
+        main()
+
+    assert exc.value.code != 0
+    out, err = capsys.readouterr()
+    assert "directories are separate" not in out
+    assert "'first' and 'second'" in err
+    assert str(test_path / "lab" / "archive" / "shared") in err
+    assert "config.yaml" in err and "rerun the generator" in err
+    assert "Traceback" not in err
+
+
+def test_work_and_archive_cannot_share_a_destination_in_one_branch(test_path, real_payu, capsys):
+    ExperimentGenerator(real_payu).run()
+    capsys.readouterr()
+    archive = (test_path / "first" / REPO_DIR / "archive").resolve(strict=True)
+    work = test_path / "lab" / "work"
+    work.mkdir(exist_ok=True)
+    (work / archive.name).symlink_to(archive, target_is_directory=True)
+
+    real_payu.update(new_uuid=False, keep_uuid=True)
+    with pytest.raises(pert_exp.WorktreeTargetError, match="first.*archive.*work") as exc:
+        ExperimentGenerator(real_payu).run()
+    assert str(archive) in str(exc.value)
+    assert "directories are separate" not in capsys.readouterr().out
+
+
+def test_missing_perturbation_uuid_points_to_the_affected_branch(test_path, checkout_calls):
+    generate(test_path, ["first"])
+    repo = git.Repo(test_path / "first" / REPO_DIR)
+    repo.index.remove(["metadata.yaml"], working_tree=True)
+    repo.index.commit("Remove perturbation metadata")
+
+    with pytest.raises(pert_exp.WorktreeTargetError, match="first.*metadata.yaml") as exc:
+        generate(test_path, ["first"])
+    assert "Control_Experiment" not in str(exc.value)

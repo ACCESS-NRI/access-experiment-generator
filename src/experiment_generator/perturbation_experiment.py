@@ -6,6 +6,7 @@ from collections.abc import Mapping  # , Sequence  # , Hashable
 from payu.branch import checkout_branch
 from payu.fsops import read_config
 from payu.laboratory import Laboratory
+from payu.metadata import HARD_SWEPT_UUID, Metadata
 from .base_experiment import BaseExperiment
 from payu.git_utils import GitRepository
 from .config_file_updater import ConfigFileUpdater, _configuration_path, _is_namelist
@@ -44,6 +45,10 @@ class ExperimentDefinition:
     file_params: dict[str, dict]
 
 
+class WorktreeTargetError(ValueError):
+    """Payu destinations conflict or cannot be determined for this plan."""
+
+
 class _WorktreeTargets:
     """Check predicted Payu destinations and actual symlinks in the same registry."""
 
@@ -51,15 +56,23 @@ class _WorktreeTargets:
         override = os.environ.get("PAYU_LAB_PATH", lab_path)
         self.lab_path = (control / override).resolve() if override else None
         self.model_type = model_type
-        self.targets: dict[Path, str] = {}
+        self.control = control
+        self.targets: dict[Path, tuple[str, str]] = {}
 
     def _reserve(self, branch: str, kind: str, path: Path) -> None:
         target = path.resolve()
-        previous = self.targets.setdefault(target, branch)
+        previous, previous_kind = self.targets.setdefault(target, (branch, kind))
         if previous != branch:
-            raise ValueError(
+            raise WorktreeTargetError(
                 f"Branches '{previous}' and '{branch}' share Payu {kind} target {target}. "
-                "Use distinct experiment names or enable metadata and remove the fixed experiment name."
+                "In config.yaml or your plan, use different experiment names or remove the "
+                "'experiment' setting and enable metadata. If a link redirects both paths, "
+                "correct the link. Then rerun the generator."
+            )
+        if previous_kind != kind:
+            raise WorktreeTargetError(
+                f"Branch '{branch}' uses {target} for both archive and work. "
+                "Give archive and work separate directories in the Payu laboratory and rerun the generator."
             )
 
     def _check_name(self, branch: str, directory: Path, config: dict, config_path: Path) -> None:
@@ -69,18 +82,41 @@ class _WorktreeTargets:
                 return  # Payu assigns a branch/UUID name at checkout.
             name = directory.name
 
-        lab = self.lab_path
-        if lab is None:
-            # Ask Payu to apply its own project, user and shortpath defaults.
-            # Constructing Laboratory sets the process umask even without initialize().
-            previous_umask = os.umask(0o077)
-            try:
-                laboratory = Laboratory(self.model_type, config_path)
-                lab = directory / laboratory.get_default_lab_path(config)
-            finally:
-                os.umask(previous_umask)
+        lab = self._laboratory(directory, config_path, config)
         for kind in ("archive", "work"):
             self._reserve(branch, kind, lab / kind / name)
+
+    def _laboratory(self, directory: Path, config_path: Path, config: dict) -> Path:
+        if self.lab_path is not None:
+            return self.lab_path
+        # Constructing Laboratory sets the process umask even without initialize().
+        previous_umask = os.umask(0o077)
+        try:
+            laboratory = Laboratory(self.model_type, config_path)
+            return directory / laboratory.get_default_lab_path(config)
+        finally:
+            os.umask(previous_umask)
+
+    def check_generated(self, branch: str, directory: Path) -> None:
+        """Check the saved configuration even when Payu has not created the work link yet."""
+        config_path = directory / "config.yaml"
+        config = read_config(config_path)
+        lab = self._laboratory(directory, config_path, config)
+        metadata = Metadata(lab / "archive", config_path=config_path, branch=branch, control_path=directory)
+        if metadata.enabled and not (config.get("experiment") or "").strip():
+            if not metadata.uuid or metadata.uuid == HARD_SWEPT_UUID:
+                hint = "For a new control, add Control_Experiment: {}. " if directory == self.control else ""
+                raise WorktreeTargetError(
+                    f"Cannot verify Payu directories for '{branch}' in {directory}. "
+                    f"No usable UUID in metadata.yaml. {hint}"
+                    "Restore the original metadata for an existing experiment. Only request a new UUID "
+                    "if you intend to start a new archive, then rerun the generator."
+                )
+        # Ask Payu to resolve the existing name, including its legacy archive fallback.
+        # setup() would also be allowed to generate a fresh UUID.
+        metadata.set_experiment_name(keep_uuid=True)
+        for kind in ("archive", "work"):
+            self._reserve(branch, kind, lab / kind / metadata.experiment_name)
 
     def check_config(self, branch: str, directory: Path, files: dict, *, source: Path | None = None) -> None:
         # Payu checks out the branch before the generator applies config.yaml edits.
@@ -273,7 +309,7 @@ class PerturbationExperiment(BaseExperiment):
         if self.use_worktrees:
             self._prepare_worktrees(experiment_definitions, local_branches)
             targets = _WorktreeTargets(self.directory, self.lab_path, self.model_type)
-            targets.check_config(self.control_branch_name, self.directory, {})
+            targets.check_generated(self.control_branch_name, self.directory)
             targets.check_links(self.control_branch_name, self.directory)
             for definition in experiment_definitions:
                 if definition.branch_name not in local_branches:
@@ -306,9 +342,13 @@ class PerturbationExperiment(BaseExperiment):
             modified_files = [item.a_path for item in gitrepository.repo.index.diff(None)]
             commit_message = f"Updated perturbation files: {modified_files}"
             gitrepository.commit(commit_message, modified_files)
+            if self.use_worktrees:
+                targets.check_generated(branch, directory)
             experiment_directories.append(directory)
 
-        if self.use_worktrees:
+        if self.use_worktrees and experiment_directories:
+            count = len(experiment_directories) + 1
+            print(f"-- Payu archive and work directories are separate for all {count} experiments in this plan.")
             print("-- Perturbation experiment directories:")
             for directory in experiment_directories:
                 print(f"   {directory}")
