@@ -115,7 +115,12 @@ class ExperimentGenerator(BaseExperiment):
             )
             source.rename(self.directory)
 
-        with chdir(self.directory):
+        experiment = PerturbationExperiment(self.directory, self.indata)
+        edits = self.indata.get("Control_Experiment") or {}
+        with (
+            experiment._checkout_names(self.control_branch_name, self.directory, edits, targets, new=True),
+            chdir(self.directory),
+        ):
             payu.branch.checkout_branch(
                 branch_name=self.control_branch_name,
                 is_new_branch=True,
@@ -128,3 +133,6 @@ class ExperimentGenerator(BaseExperiment):
                 lab_path=self.lab_path,
                 parent_experiment=self.parent_experiment,
             )
+        # Payu commits metadata only. Keep the first checkout clean for control setup.
+        if experiment.gitrepository.repo.index.diff(None, paths="config.yaml"):
+            experiment.gitrepository.commit("Configure the control experiment for payu", ["config.yaml"])

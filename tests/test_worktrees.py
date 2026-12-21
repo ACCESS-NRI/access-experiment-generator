@@ -1014,3 +1014,26 @@ def test_new_uuid_does_not_replace_an_unrelated_fixed_archive(test_path, real_pa
 
     assert metadata.read_text() == "experiment_uuid: another-experiment\n"
     assert "first" not in branch_heads(test_path)
+
+
+def test_fresh_control_prefix_uses_default_uuid_policy(test_path, real_payu, monkeypatch):
+    source = test_path / REPO_DIR
+    # Keep commits in the temporary clone under the local fixture's test identity.
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(source / ".git" / "config"))
+    real_payu.update(
+        test_path=str(test_path / "new"),
+        repository_url=str(source),
+        control_branch_name="trial",
+        new_uuid=False,
+        keep_uuid=False,
+        Control_Experiment={"config.yaml": {"experiment_prefix": "base"}},
+    )
+    ExperimentGenerator(real_payu).run()
+    control = test_path / "new" / REPO_DIR
+    archive = (control / "archive").resolve(strict=True)
+    assert archive.name.startswith("base-trial-")
+    assert not git.Repo(control).is_dirty()
+    assert not list(archive.parent.glob(f"{REPO_DIR}-trial-*"))
+    heads = branch_heads(test_path / "new")
+    ExperimentGenerator(real_payu).run()
+    assert branch_heads(test_path / "new") == heads
