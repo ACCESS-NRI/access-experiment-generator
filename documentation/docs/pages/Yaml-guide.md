@@ -48,6 +48,10 @@ Each directory has its own payu metadata and `archive`/`work` symlinks, so you c
 the same time. Experiment names and `jobname` are the same as without worktrees, because every worktree keeps the
 control directory's name.
 
+A relative `lab_path: ../lab` is resolved from the control directory. In the example above, all three
+experiments use `prototype-0.1.0/lab`. The `PAYU_LAB_PATH` environment variable takes precedence and
+uses the same base directory.
+
 Running the generator again reuses the worktrees, recreates any whose directory was deleted, and moves branches made
 by an earlier run without worktrees into worktrees. Before rerunning, commit or stash tracked changes in each
 worktree and the control directory. Check out the expected branch in each worktree. The generator can resume

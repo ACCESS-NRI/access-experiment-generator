@@ -86,12 +86,22 @@ class PerturbationExperiment(BaseExperiment):
         Run Payu checkout from an experiment directory (the control directory by default).
         """
         original_directory = Path.cwd()
+        # Payu resolves relative laboratory paths from its checkout directory. Keep the
+        # control checkout's interpretation, including the environment override.
+        lab_env = os.environ.get("PAYU_LAB_PATH")
+        relative_env = directory is not None and lab_env and not Path(lab_env).is_absolute()
         try:
+            if relative_env:
+                os.environ["PAYU_LAB_PATH"] = str((self.directory / lab_env).resolve())
+            elif directory is not None and kwargs.get("lab_path") and not Path(kwargs["lab_path"]).is_absolute():
+                kwargs["lab_path"] = (self.directory / kwargs["lab_path"]).resolve()
             # Payu resolves some experiment configuration from the current
             # working directory, even when config_path is absolute.
             os.chdir(directory or self.directory)
             checkout_branch(**kwargs)
         finally:
+            if relative_env:
+                os.environ["PAYU_LAB_PATH"] = lab_env
             os.chdir(original_directory)
 
     def _checkout_existing_branch(self, branch_name: str, directory: Path | None = None) -> None:

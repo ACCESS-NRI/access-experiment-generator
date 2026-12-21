@@ -1,20 +1,23 @@
 """
 Tests for `use_worktrees`, with a real git repository and the real file updaters.
 
-Payu's checkout is replaced by its git part only (create or check out the branch), since the
-Laboratory, metadata and symlinks need a Payu model setup that these tests do not have.
+Most tests use only the Git part of Payu checkout. The real_payu fixture also exercises
+the laboratory, metadata and archive symlinks with Payu's local test model.
 """
 
+import os
 import shutil
 from pathlib import Path
 
 import git
 import pytest
 from access.config import FortranNMLParser, YAMLParser
+from payu.branch import checkout_branch
 from payu.git_utils import GitRepository
 
 import experiment_generator.perturbation_experiment as pert_exp
 from experiment_generator.config_file_updater import ConfigFileUpdater
+from experiment_generator.experiment_generator import ExperimentGenerator
 
 REPO_DIR = "test_repo"
 CONTROL_BRANCH = "ctrl"
@@ -420,3 +423,75 @@ def test_missing_worktree_registered_to_another_branch_is_preserved(test_path, c
     assert repo.git.worktree("list", "--porcelain", "-z") == before
     assert not path.exists()
     assert checkout_calls == []
+
+
+@pytest.fixture
+def real_payu(test_path, checkout_calls, monkeypatch):
+    """Exercise Payu's test model in a local laboratory, without submitting jobs."""
+    monkeypatch.delenv("PAYU_LAB_PATH", raising=False)
+    monkeypatch.setattr(pert_exp, "checkout_branch", checkout_branch)
+    control = test_path / REPO_DIR
+    config = control / "config.yaml"
+    config.write_text(config.read_text() + "model: test\numask: 63\n")
+    repo = git.Repo(control)
+    repo.index.add(["config.yaml"])
+    repo.index.commit("Configure the Payu test model")
+    plan = make_indata(test_path, ["first", "second"])
+    plan.update(
+        model_type="test", lab_path=str(test_path / "lab"), new_uuid=True, keep_uuid=False, Control_Experiment={}
+    )
+    # Payu sets the process umask while initialising its laboratory.
+    old_umask = os.umask(0o077)
+    try:
+        yield plan
+    finally:
+        os.umask(old_umask)
+
+
+@pytest.mark.parametrize("environment", [False, True])
+def test_relative_laboratory_survives_checkout_and_rerun(test_path, real_payu, environment, monkeypatch):
+    plan = real_payu
+    if environment:
+        monkeypatch.setenv("PAYU_LAB_PATH", "../lab")
+        plan["lab_path"] = "../ignored"
+    else:
+        plan["lab_path"] = "../lab"
+
+    ExperimentGenerator(plan).run()
+    heads = branch_heads(test_path)
+    plan.update(new_uuid=False, keep_uuid=True)
+    ExperimentGenerator(plan).run()
+
+    directories = [test_path / REPO_DIR, test_path / "first" / REPO_DIR, test_path / "second" / REPO_DIR]
+    archives = {(path / "archive").resolve(strict=True) for path in directories}
+    assert {archive.parent for archive in archives} == {test_path / "lab" / "archive"}
+    assert len(archives) == 3
+    assert branch_heads(test_path) == heads
+    assert os.environ.get("PAYU_LAB_PATH") == ("../lab" if environment else None)
+
+
+def test_migration_keeps_the_original_relative_laboratory(test_path, real_payu):
+    plan = real_payu
+    plan.update(use_worktrees=False, lab_path="../lab")
+    ExperimentGenerator(plan).run()
+    old_archive = (test_path / REPO_DIR / "archive").resolve(strict=True)
+    heads = branch_heads(test_path)
+
+    plan.update(use_worktrees=True, new_uuid=False, keep_uuid=True)
+    ExperimentGenerator(plan).run()
+
+    assert (test_path / "second" / REPO_DIR / "archive").resolve(strict=True) == old_archive
+    assert branch_heads(test_path) == heads
+
+
+def test_relative_lab_environment_is_restored_on_error(test_path, checkout_calls, monkeypatch):
+    monkeypatch.setenv("PAYU_LAB_PATH", "../lab")
+
+    def failed_checkout(**kwargs):
+        assert Path(os.environ["PAYU_LAB_PATH"]).resolve() == test_path / "lab"
+        raise RuntimeError("checkout failed")
+
+    monkeypatch.setattr(pert_exp, "checkout_branch", failed_checkout)
+    with pytest.raises(RuntimeError, match="checkout failed"):
+        generate(test_path, ["first"])
+    assert os.environ["PAYU_LAB_PATH"] == "../lab"
