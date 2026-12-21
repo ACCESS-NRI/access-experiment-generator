@@ -208,3 +208,24 @@ def test_branch_named_like_the_control_directory_is_rejected(test_path, checkout
     # nothing was created
     assert len(git.Repo(test_path / REPO_DIR).git.worktree("list").splitlines()) == 1
     assert checkout_calls == []
+
+
+@pytest.mark.parametrize("branch", ["bad..name", "group/member", CONTROL_BRANCH, "first"])
+def test_invalid_plan_is_rejected_before_creating_worktrees(test_path, checkout_calls, branch):
+    with pytest.raises(ValueError, match="branch"):
+        generate(test_path, ["first", branch])
+
+    assert not (test_path / "first").exists()
+    assert checkout_calls == []
+
+
+def test_worktree_parent_symlink_cannot_redirect_generation(test_path, checkout_calls):
+    target = test_path / "other"
+    target.mkdir()
+    (test_path / "first").symlink_to(target, target_is_directory=True)
+
+    with pytest.raises(ValueError, match="symlink"):
+        generate(test_path, ["first"])
+
+    assert not (target / REPO_DIR).exists()
+    assert checkout_calls == []

@@ -52,7 +52,9 @@ Running the generator again reuses the worktrees, recreates any whose directory 
 by an earlier run without worktrees into worktrees.
 
 git checks out a branch in only one worktree, so `git checkout perturb_1` in the control directory fails. `cd` into
-`perturb_1/1deg_jra55_ryf` instead. For the same reason, a branch can't have the same name as `repository_directory`.
+`perturb_1/1deg_jra55_ryf` instead. Give each perturbation a unique Git branch name
+without a slash, since it also names a directory and a state file. Avoid the control branch name and
+`repository_directory`. The generator rejects symlinks at either level of a perturbation directory.
 
 !!! note
     The [ACCESS experiment runner](https://github.com/ACCESS-NRI/access-experiment-runner) does not support

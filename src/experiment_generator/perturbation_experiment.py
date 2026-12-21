@@ -483,6 +483,8 @@ class PerturbationExperiment(BaseExperiment):
         `<repo_dir>-<branch>-<uuid>` and `jobname` stays `<repo_dir>`.
         """
         path = self.directory.parent / branch_name / self.directory.name
+        if path.parent.is_symlink() or path.is_symlink():
+            raise ValueError(f"Cannot create or reuse a worktree through a symlink at {path}.")
         if path.resolve().is_relative_to(self.directory.resolve()):
             raise ValueError(
                 f"The worktree for branch '{branch_name}' would be {path}, inside the control directory "
@@ -513,8 +515,20 @@ class PerturbationExperiment(BaseExperiment):
           - move the control directory back to the control branch if a run without worktrees left it
             on a perturbation branch, since git checks out a branch in only one worktree.
         """
-        branch_names = [expt_def.branch_name for expt_def in experiment_definitions]
-        for branch_name in branch_names:
+        branch_names = set()
+        for expt_def in experiment_definitions:
+            branch_name = expt_def.branch_name
+            # The name is both a directory component and the stem of a REMOVE state file.
+            if not isinstance(branch_name, str) or "/" in branch_name or "\0" in branch_name:
+                raise ValueError(f"Expected a single directory name for perturbation branch {branch_name!r}.")
+            status, name, _ = self.gitrepository.repo.git.check_ref_format(
+                "--branch", branch_name, with_extended_output=True, with_exceptions=False
+            )
+            if status or name != branch_name:
+                raise ValueError(f"Invalid Git branch name {branch_name!r}.")
+            if branch_name == self.control_branch_name or branch_name in branch_names:
+                raise ValueError(f"Each experiment needs a distinct branch name. Got {branch_name!r}.")
+            branch_names.add(branch_name)
             self._worktree_path(branch_name)
 
         self.gitrepository.repo.git.worktree("prune")
