@@ -388,3 +388,20 @@ def test_detached_control_is_left_alone(test_path, checkout_calls):
 
     assert repo.head.is_detached
     assert checkout_calls == []
+
+
+@pytest.mark.parametrize("value", ["false", "true", 1, None])
+def test_worktree_mode_requires_a_yaml_boolean(test_path, checkout_calls, value):
+    plan = make_indata(test_path, ["first"])
+    plan["use_worktrees"] = value
+    with pytest.raises(ValueError, match="use_worktrees"):
+        pert_exp.PerturbationExperiment(test_path / REPO_DIR, plan)
+
+
+def test_branch_string_does_not_create_one_worktree_per_character(test_path, checkout_calls):
+    plan = make_indata(test_path, ["first"])
+    plan["Perturbation_Experiment"]["Parameter_block1"]["branches"] = "ab"
+    with pytest.raises(ValueError, match="branches"):
+        pert_exp.PerturbationExperiment(test_path / REPO_DIR, plan).manage_perturb_expt()
+
+    assert checkout_calls == []

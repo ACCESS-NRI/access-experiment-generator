@@ -54,7 +54,8 @@ worktree and the control directory. Check out the expected branch in each worktr
 a new worktree left detached at the control commit before branch creation.
 
 git checks out a branch in only one worktree, so `git checkout perturb_1` in the control directory fails. `cd` into
-`perturb_1/1deg_jra55_ryf` instead. Give each perturbation a unique Git branch name
+`perturb_1/1deg_jra55_ryf` instead. Use an unquoted boolean for `use_worktrees` and list the branch
+names even for one experiment, e.g. `branches: [perturb_1]`. Give each perturbation a unique Git branch name
 without a slash, since it also names a directory and a state file. Avoid the control branch name and
 `repository_directory`. The generator rejects symlinks at either level of a perturbation directory.
 

@@ -245,6 +245,8 @@ class PerturbationExperiment(BaseExperiment):
                 )
                 continue
             branch_names = blockcontents[branch_keys]
+            if self.use_worktrees and not isinstance(branch_names, list):
+                raise ValueError(f"{block_name}: branches must be a list of branch names.")
             total_exps = len(branch_names)
 
             # all other keys hold file-specific parameter configurations
