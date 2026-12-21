@@ -768,3 +768,21 @@ def test_real_payu_generation_does_not_fetch_the_schema(real_payu, monkeypatch):
     monkeypatch.setattr("requests.sessions.Session.request", reject_request)
     ExperimentGenerator(real_payu).run()
     assert (Path(real_payu["test_path"]) / "first" / REPO_DIR / "metadata.yaml").is_file()
+
+
+@pytest.mark.parametrize("names", [["suite", "suite/member"], ["suite/member", "suite"]])
+def test_nested_destinations_are_rejected_in_either_order(test_path, checkout_calls, shared_lab, names):
+    plan = make_indata(test_path, ["first", "second"])
+    plan["Perturbation_Experiment"]["Parameter_block1"]["config.yaml"]["experiment"] = names
+    with pytest.raises(pert_exp.WorktreeTargetError, match="nested") as error:
+        pert_exp.PerturbationExperiment(test_path / REPO_DIR, plan).manage_perturb_expt()
+    assert str(shared_lab / "archive" / "suite" / "member") in str(error.value)
+    assert checkout_calls == []
+
+
+def test_nested_work_alias_is_rejected(test_path):
+    targets = pert_exp._WorktreeTargets(test_path, None, "test")
+    (test_path / "alias").symlink_to(test_path / "suite" / "child", target_is_directory=True)
+    targets._reserve("first", "work", test_path / "suite")
+    with pytest.raises(pert_exp.WorktreeTargetError, match="nested"):
+        targets._reserve("second", "work", test_path / "alias")

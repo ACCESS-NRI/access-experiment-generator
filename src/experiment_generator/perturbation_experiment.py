@@ -58,9 +58,20 @@ class _WorktreeTargets:
         self.model_type = model_type
         self.control = control
         self.targets: dict[Path, tuple[str, str]] = {}
+        # Keep one example beneath each parent so discovery order does not matter.
+        self.descendants: dict[Path, Path] = {}
 
     def _reserve(self, branch: str, kind: str, path: Path) -> None:
         target = path.resolve()
+        overlap = next((parent for parent in target.parents if parent in self.targets), self.descendants.get(target))
+        if overlap is not None:
+            owner, other_kind = self.targets[overlap]
+            raise WorktreeTargetError(
+                f"Payu directories are nested: '{owner}' uses {overlap} for {other_kind} and "
+                f"'{branch}' uses {target} for {kind}. Choose separate directories and rerun the generator."
+            )
+        for parent in target.parents:
+            self.descendants.setdefault(parent, target)
         previous, previous_kind = self.targets.setdefault(target, (branch, kind))
         if previous != branch:
             raise WorktreeTargetError(
