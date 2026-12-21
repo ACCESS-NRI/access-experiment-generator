@@ -63,7 +63,8 @@ control directory's name and `jobname`.
 would share. For example, if both inherit `experiment: shared` from `config.yaml`, remove that fixed
 name and leave metadata enabled so payu names each experiment automatically. If you set names in
 the YAML plan, give each branch a different name. Rerun the generator after correcting the settings.
-The generator also rejects nested destinations such as `suite` and `suite/member`. Archiving the
+On reruns, the generator checks existing worktree destinations before payu can copy metadata into
+an archive. The generator also rejects nested destinations such as `suite` and `suite/member`. Archiving the
 parent could otherwise move files belonging to the other experiment.
 The check covers the current plan and configuration. Rerun it if you change the laboratory or naming settings.
 

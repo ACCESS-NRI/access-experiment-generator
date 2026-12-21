@@ -817,3 +817,44 @@ def test_worktree_control_cannot_point_outside_its_checkout(test_path, checkout_
             experiment.manage_perturb_expt()
     assert checkout_calls == []
     assert branch_heads(test_path) == before
+
+
+@pytest.mark.parametrize("source, victim", [("second", "first"), ("first", "second"), ("ctrl", "first")])
+def test_archive_alias_fails_before_payu_can_copy_metadata(test_path, real_payu, monkeypatch, source, victim):
+    ExperimentGenerator(real_payu).run()
+    directories = {name: test_path / name / REPO_DIR for name in ("first", "second")}
+    directories[CONTROL_BRANCH] = test_path / REPO_DIR
+    archives = {name: (path / "archive").resolve(strict=True) for name, path in directories.items()}
+    archives[source].rename(test_path / "original")
+    archives[source].symlink_to(archives[victim], target_is_directory=True)
+    metadata = archives[victim] / "metadata.yaml"
+    original = metadata.read_bytes()
+    heads = branch_heads(test_path)
+    checkout = Mock(wraps=checkout_branch)
+    monkeypatch.setattr(pert_exp, "checkout_branch", checkout)
+
+    real_payu.update(new_uuid=False, keep_uuid=True)
+    with pytest.raises(pert_exp.WorktreeTargetError, match="archive"):
+        ExperimentGenerator(real_payu).run()
+
+    assert metadata.read_bytes() == original
+    assert branch_heads(test_path) == heads
+    checkout.assert_not_called()
+
+
+def test_archive_owned_by_an_omitted_branch_is_not_overwritten(test_path, real_payu):
+    ExperimentGenerator(real_payu).run()
+    first = (test_path / "first" / REPO_DIR / "archive").resolve(strict=True)
+    second = (test_path / "second" / REPO_DIR / "archive").resolve(strict=True)
+    first.rename(test_path / "original")
+    first.symlink_to(second, target_is_directory=True)
+    metadata = second / "metadata.yaml"
+    before = metadata.read_bytes()
+    real_payu.update(new_uuid=False, keep_uuid=True)
+    block = real_payu["Perturbation_Experiment"]["Parameter_block1"]
+    block.clear()
+    block["branches"] = ["first"]
+
+    with pytest.raises(pert_exp.WorktreeTargetError, match="archive.*UUID"):
+        ExperimentGenerator(real_payu).run()
+    assert metadata.read_bytes() == before

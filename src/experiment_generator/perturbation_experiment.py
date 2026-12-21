@@ -126,8 +126,8 @@ class _WorktreeTargets:
         user = config.get("user", pwd.getpwuid(os.getuid()).pw_name)
         return directory / shortpath / user / name
 
-    def check_generated(self, branch: str, directory: Path) -> None:
-        """Check the saved configuration even when Payu has not created the work link yet."""
+    def check_generated(self, branch: str, directory: Path, *, before_checkout: bool = False) -> None:
+        """Resolve known targets before a checkout and require a usable identity afterwards."""
         config_path = directory / "config.yaml"
         config = read_config(config_path)
         self._check_control(branch, directory, config)
@@ -135,6 +135,8 @@ class _WorktreeTargets:
         metadata = Metadata(lab / "archive", config_path=config_path, branch=branch, control_path=directory)
         if metadata.enabled and not (config.get("experiment") or "").strip():
             if not metadata.uuid or metadata.uuid == HARD_SWEPT_UUID:
+                if before_checkout:
+                    return  # Payu has yet to assign the UUID.
                 hint = "For a new control, add Control_Experiment: {}. " if directory == self.control else ""
                 raise WorktreeTargetError(
                     f"Cannot verify Payu directories for '{branch}' in {directory}. "
@@ -145,6 +147,19 @@ class _WorktreeTargets:
         # Ask Payu to resolve the existing name, including its legacy archive fallback.
         # setup() would also be allowed to generate a fresh UUID.
         metadata.set_experiment_name(keep_uuid=True)
+        archive = lab / "archive" / metadata.experiment_name
+        if (
+            before_checkout
+            and metadata.enabled
+            and archive.exists()
+            and not metadata.has_archive(metadata.experiment_name)
+        ):
+            # keep_uuid can select the generated name even when Payu rejected the UUID
+            # in its existing archive. The owner may not be part of the current plan.
+            raise WorktreeTargetError(
+                f"Branch '{branch}' would write to archive {archive} with a different UUID. "
+                "Restore the correct archive or select a separate laboratory before rerunning."
+            )
         for kind in ("archive", "work"):
             self._reserve(branch, kind, lab / kind / metadata.experiment_name)
 
@@ -273,7 +288,26 @@ class PerturbationExperiment(BaseExperiment):
             repo.heads[self.control_branch_name].checkout()
         targets = _WorktreeTargets(self.directory, self.lab_path, self.model_type)
         targets.check_config(self.control_branch_name, self.directory, files or {})
+        self._check_existing_targets(targets)
         return previous
+
+    def _check_existing_targets(self, targets: _WorktreeTargets) -> None:
+        """Payu copies metadata during checkout, so inspect all available destinations first."""
+        targets.check_generated(self.control_branch_name, self.directory, before_checkout=True)
+        targets.check_links(self.control_branch_name, self.directory)
+        blocks = self.indata.get("Perturbation_Experiment") or {}
+        registered = self._list_worktrees()
+        for block in blocks.values():
+            branches = block.get(BRANCH_KEY)
+            if not isinstance(branches, list):
+                continue  # The plan validator reports malformed branch lists.
+            for branch in branches:
+                if not isinstance(branch, str) or "/" in branch or "\0" in branch:
+                    continue
+                directory = self._worktree_path(branch)
+                if registered.get(directory.resolve()) == branch and (directory / "config.yaml").is_file():
+                    targets.check_generated(branch, directory, before_checkout=True)
+                    targets.check_links(branch, directory)
 
     def manage_control_expt(self) -> None:
         """
@@ -773,7 +807,10 @@ class PerturbationExperiment(BaseExperiment):
             self.gitrepository.repo.git.worktree("add", *args, str(path), start)
 
         if branch_existed:
+            # A missing worktree may have just been recovered from its local branch.
             targets.check_config(branch_name, path, expt_def.file_params)
+            targets.check_generated(branch_name, path, before_checkout=True)
+            targets.check_links(branch_name, path)
             print(f"-- Branch {branch_name} already exists, using its worktree {path}!")
             self._checkout_existing_branch(branch_name, path)
         else:
