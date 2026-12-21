@@ -31,6 +31,9 @@ The ACCESS experient generator documentation can be found at: https://access-exp
 Full documentation is available at https://access-experiment-generator.access-hive.org.au/
 
 ## Installation
+
+The generator requires Python 3.11 or later and payu 1.4.0 or later.
+
 ### User setup
 
 The `experiment-generator` is installed in the `payu-dev` conda environment:

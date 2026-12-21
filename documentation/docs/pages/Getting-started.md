@@ -3,6 +3,9 @@
 
 ## Installation
 
+The generator requires Python 3.11 or later and payu 1.4.0 or later.
+
+
 ### Option A – on Gadi, NCI (recommended for users)
 
 The `experiment-generator` is installed in the `payu-dev` conda environment (hopefully to be installed in `payu` conda environemnt soon), hence loading `payu/dev` would directly make `experiment-generator` available for use.
