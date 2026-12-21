@@ -964,3 +964,38 @@ def test_control_prefix_is_applied_before_payu_checkout(test_path, real_payu):
     plan.update(new_uuid=False, keep_uuid=False)
     ExperimentGenerator(plan).run()
     assert branch_heads(test_path) == heads
+
+
+@pytest.mark.parametrize("environment", [False, True])
+def test_launch_command_preserves_the_verified_lab(test_path, real_payu, monkeypatch, capsys, environment):
+    import argparse
+    import shlex
+
+    from payu.cli import set_env_vars
+    from payu.subcommands.args import laboratory
+
+    relative = "../user's lab"
+    if environment:
+        monkeypatch.setenv("PAYU_LAB_PATH", relative)
+        real_payu["lab_path"] = "../ignored"
+    else:
+        real_payu["lab_path"] = relative
+    ExperimentGenerator(real_payu).run()
+    lines = capsys.readouterr().out.splitlines()
+    commands = [line.strip() for line in lines if "payu run --laboratory" in line]
+    assert len(commands) == 1
+    words = shlex.split(commands[0])
+    assert words[:5] == ["env", "-u", "PAYU_LAB_PATH", "payu", "run"]
+    parser = argparse.ArgumentParser()
+    parser.add_argument(*laboratory["flags"], **laboratory["parameters"])
+    lab_path = parser.parse_args(words[5:]).lab_path
+    assert lab_path == str(test_path / "user's lab")
+    assert set_env_vars(lab_path=lab_path)["PAYU_LAB_PATH"] == lab_path
+
+    # Emulate the command's environment and directory without submitting a job.
+    monkeypatch.delenv("PAYU_LAB_PATH", raising=False)
+    for branch in ["first", "second"]:
+        directory = test_path / branch / REPO_DIR
+        monkeypatch.chdir(directory)
+        lab = Laboratory("test", directory / "config.yaml", lab_path)
+        assert Path(lab.archive_path) == (directory / "archive").resolve(strict=True).parent

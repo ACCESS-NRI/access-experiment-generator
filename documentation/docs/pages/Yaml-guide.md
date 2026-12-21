@@ -77,7 +77,15 @@ and metadata. An explicit `control` must be the absolute path of that checkout.
 
 A relative `lab_path: ../lab` is resolved from the control directory. In the example above, all three
 experiments use `prototype-0.1.0/lab`. The `PAYU_LAB_PATH` environment variable takes precedence and
-uses the same base directory.
+uses the same base directory. When either override is set, use the command printed by the generator
+from the chosen worktree. For example:
+
+```bash
+env -u PAYU_LAB_PATH payu run --laboratory /path/to/prototype-0.1.0/lab
+```
+
+This removes the environment override for that command only. The absolute path applies to both
+the initial payu invocation and the submitted job. Plain `payu run` does not read your generator plan.
 
 Running the generator again reuses the worktrees, recreates any whose directory was deleted, and moves branches made
 by an earlier run without worktrees into worktrees. Before rerunning, commit or stash tracked changes in each

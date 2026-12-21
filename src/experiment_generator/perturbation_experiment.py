@@ -1,5 +1,6 @@
 import os
 import pwd
+import shlex
 import warnings
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -479,6 +480,11 @@ class PerturbationExperiment(BaseExperiment):
             print("-- Perturbation experiment directories:")
             for directory in experiment_directories:
                 print(f"   {directory}")
+            if targets.lab_path is not None:
+                # Payu reads the environment before --laboratory, but forwards the CLI
+                # argument to the scheduler. Clear the override for this command only.
+                print("-- From the chosen directory, use this command to keep the verified laboratory:")
+                print(f"   env -u PAYU_LAB_PATH payu run --laboratory {shlex.quote(str(targets.lab_path))}")
 
     def _collect_experiment_definitions(self, namelists: dict) -> list[ExperimentDefinition]:
         """

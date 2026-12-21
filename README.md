@@ -161,7 +161,9 @@ git diff ctrl -- ice/cice_in.nml
 ### With `use_worktrees: true`
 Set `use_worktrees: true` in your YAML plan and run the generator as usual. It checks the payu
 `archive` and `work` directories for the control and all perturbations in the plan automatically.
-On success it lists the experiment directories. You can run the first perturbation as follows.
+On success it lists the experiment directories. If you set `lab_path` or `PAYU_LAB_PATH`, run the
+command printed by the generator from your chosen directory to keep the same laboratory.
+With the default laboratory, you can run the first perturbation as follows.
 
 ```bash
 cd my-experiment/perturb_1/1deg_jra55_ryf
