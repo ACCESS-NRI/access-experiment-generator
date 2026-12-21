@@ -86,7 +86,18 @@ class _WorktreeTargets:
                 "Give archive and work separate directories in the Payu laboratory and rerun the generator."
             )
 
+    @staticmethod
+    def _check_control(branch: str, directory: Path, config: dict) -> None:
+        # Payu reads the branch and UUID from this path when launched independently.
+        control = config.get("control", str(directory.resolve()))
+        if not isinstance(control, str) or Path(control) != directory.resolve():
+            raise WorktreeTargetError(
+                f"Branch '{branch}' needs its own control directory {directory}. "
+                "Remove the 'control' override from config.yaml and the experiment plan."
+            )
+
     def _check_name(self, branch: str, directory: Path, config: dict) -> None:
+        self._check_control(branch, directory, config)
         name = config.get("experiment")
         if not name or not name.strip():
             if config.get("metadata", {}).get("enable", True):
@@ -119,6 +130,7 @@ class _WorktreeTargets:
         """Check the saved configuration even when Payu has not created the work link yet."""
         config_path = directory / "config.yaml"
         config = read_config(config_path)
+        self._check_control(branch, directory, config)
         lab = self._laboratory(directory, config)
         metadata = Metadata(lab / "archive", config_path=config_path, branch=branch, control_path=directory)
         if metadata.enabled and not (config.get("experiment") or "").strip():
@@ -145,7 +157,7 @@ class _WorktreeTargets:
         self._check_name(branch, directory, config)
         for filename, params in files.items():
             if Path(filename) == Path("config.yaml") and isinstance(params, Mapping):
-                keys = {"experiment", "metadata", "laboratory", "shortpath", "project", "user"}
+                keys = {"control", "experiment", "metadata", "laboratory", "shortpath", "project", "user"}
                 changes = {k: v for k, v in params.items() if k in keys}
                 if changes:
                     update_config_entries(config, changes)
@@ -229,9 +241,10 @@ class PerturbationExperiment(BaseExperiment):
         The laboratory is set as when the branch was created, so Payu looks for the archive and
         points the archive/work symlinks in the same place.
         """
-        # Payu needs the worktree as its git repository, but the control directory keeps
-        # letting Payu derive it from config.yaml, as before.
-        control_kwargs = {} if directory is None else {"control_path": directory}
+        # Pin the checkout in worktree mode, including when switching back to control.
+        control_kwargs = {}
+        if self.use_worktrees or directory is not None:
+            control_kwargs["control_path"] = directory or self.directory
         self._run_checkout(
             directory,
             branch_name=branch_name,
@@ -245,7 +258,7 @@ class PerturbationExperiment(BaseExperiment):
             **control_kwargs,
         )
 
-    def _check_control_checkout(self, branches) -> None:
+    def _prepare_control_checkout(self, branches, files: dict | None = None) -> str:
         """Protect the control checkout before switching or committing in worktree mode."""
         if self.control_branch_name not in branches:
             raise ValueError(f"Control branch '{self.control_branch_name}' is missing from {self.directory}.")
@@ -254,6 +267,13 @@ class PerturbationExperiment(BaseExperiment):
             raise RuntimeError(f"Check out '{self.control_branch_name}' in {self.directory} before continuing.")
         if repo.is_dirty():
             raise RuntimeError(f"Commit or stash uncommitted changes in {self.directory} before generating worktrees.")
+        previous = repo.active_branch.name
+        if previous != self.control_branch_name:
+            # Inspect the actual control configuration before Payu touches metadata.
+            repo.heads[self.control_branch_name].checkout()
+        targets = _WorktreeTargets(self.directory, self.lab_path, self.model_type)
+        targets.check_config(self.control_branch_name, self.directory, files or {})
+        return previous
 
     def manage_control_expt(self) -> None:
         """
@@ -271,7 +291,7 @@ class PerturbationExperiment(BaseExperiment):
         # Ensure we are on the control branch
         branch_names = {i.name for i in self.gitrepository.repo.branches}
         if self.use_worktrees:
-            self._check_control_checkout(branch_names)
+            self._prepare_control_checkout(branch_names, control_data)
         if self.control_branch_name in branch_names:
             self._checkout_existing_branch(self.control_branch_name)
 
@@ -693,13 +713,9 @@ class PerturbationExperiment(BaseExperiment):
             self._worktree_path(branch_name)
 
         # Control_Experiment may have been omitted, and the previous plan may have used other branches.
-        self._check_control_checkout(local_branches)
-        control_directory_branch = self.gitrepository.repo.active_branch.name
-        if control_directory_branch != self.control_branch_name:
-            print(
-                f"-- Control directory is on branch {control_directory_branch}, "
-                f"switching it back to {self.control_branch_name}!"
-            )
+        previous = self._prepare_control_checkout(local_branches)
+        if previous != self.control_branch_name:
+            print(f"-- Restoring Payu links for {self.control_branch_name} after switching from {previous}.")
             self._checkout_existing_branch(self.control_branch_name)
 
     def _setup_worktree(self, expt_def: ExperimentDefinition, local_branches: dict, targets: _WorktreeTargets) -> Path:

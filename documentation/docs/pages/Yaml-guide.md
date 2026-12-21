@@ -67,6 +67,9 @@ The generator also rejects nested destinations such as `suite` and `suite/member
 parent could otherwise move files belonging to the other experiment.
 The check covers the current plan and configuration. Rerun it if you change the laboratory or naming settings.
 
+Leave `control` unset in `config.yaml` and in the plan. Payu then reads each worktree's own branch
+and metadata. An explicit `control` must be the absolute path of that checkout.
+
 A relative `lab_path: ../lab` is resolved from the control directory. In the example above, all three
 experiments use `prototype-0.1.0/lab`. The `PAYU_LAB_PATH` environment variable takes precedence and
 uses the same base directory.

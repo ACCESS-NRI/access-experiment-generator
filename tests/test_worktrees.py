@@ -786,3 +786,34 @@ def test_nested_work_alias_is_rejected(test_path):
     targets._reserve("first", "work", test_path / "suite")
     with pytest.raises(pert_exp.WorktreeTargetError, match="nested"):
         targets._reserve("second", "work", test_path / "alias")
+
+
+@pytest.mark.parametrize("source", ["control", "plan", "existing", "inherited"])
+def test_worktree_control_cannot_point_outside_its_checkout(test_path, checkout_calls, source):
+    control = test_path / REPO_DIR
+    plan = make_indata(test_path, ["first"])
+    if source == "control":
+        plan["Control_Experiment"] = {"config.yaml": {"control": str(test_path / "other")}}
+    elif source == "plan":
+        plan["Perturbation_Experiment"]["Parameter_block1"]["config.yaml"]["control"] = str(control)
+    else:
+        directory = control
+        if source == "existing":
+            generate(test_path, ["first"])
+            directory = test_path / "first" / REPO_DIR
+            checkout_calls.clear()
+        config = directory / "config.yaml"
+        config.write_text(config.read_text() + f"control: {control}\n")
+        repo = git.Repo(directory)
+        repo.index.add(["config.yaml"])
+        repo.index.commit("Pin the control directory")
+
+    before = branch_heads(test_path)
+    experiment = pert_exp.PerturbationExperiment(control, plan)
+    with pytest.raises(pert_exp.WorktreeTargetError, match="control.*config.yaml"):
+        if source == "control":
+            experiment.manage_control_expt()
+        else:
+            experiment.manage_perturb_expt()
+    assert checkout_calls == []
+    assert branch_heads(test_path) == before
