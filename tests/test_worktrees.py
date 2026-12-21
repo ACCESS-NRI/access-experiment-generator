@@ -515,19 +515,32 @@ def test_shared_payu_name_is_rejected_before_creating_worktrees(test_path, real_
     assert "first" not in branch_heads(test_path)
 
 
+@pytest.fixture
+def shared_lab(test_path, monkeypatch):
+    """Use one laboratory even on hosts where Payu defaults to a path under each checkout."""
+    lab = test_path / "lab"
+    monkeypatch.setenv("PAYU_LAB_PATH", str(lab))
+    return lab
+
+
 @pytest.mark.parametrize(
-    "changes",
-    [{"experiment": ["shared", "shared"]}, {"metadata": {"enable": False}}, {"metadata": {"enable": [False]}}],
+    "changes, name",
+    [
+        ({"experiment": ["shared", "shared"]}, "shared"),
+        ({"metadata": {"enable": False}}, REPO_DIR),
+        ({"metadata": {"enable": [False]}}, REPO_DIR),
+    ],
 )
-def test_planned_config_edits_cannot_merge_experiment_names(test_path, checkout_calls, changes):
+def test_planned_config_edits_cannot_merge_experiment_names(test_path, checkout_calls, shared_lab, changes, name):
     plan = make_indata(test_path, ["first", "second"])
     plan["Perturbation_Experiment"]["Parameter_block1"]["config.yaml"].update(changes)
-    with pytest.raises(ValueError, match="first.*second.*archive"):
+    with pytest.raises(pert_exp.WorktreeTargetError, match="first.*second.*archive") as exc:
         pert_exp.PerturbationExperiment(test_path / REPO_DIR, plan).manage_perturb_expt()
+    assert str(shared_lab / "archive" / name) in str(exc.value)
     assert checkout_calls == []
 
 
-def test_existing_branches_with_distinct_fixed_names_can_be_reused(test_path, checkout_calls):
+def test_existing_branches_with_distinct_fixed_names_can_be_reused(test_path, checkout_calls, shared_lab):
     generate(test_path, ["first", "second"])
     for branch in ["first", "second"]:
         directory = test_path / branch / REPO_DIR
@@ -543,8 +556,9 @@ def test_existing_branches_with_distinct_fixed_names_can_be_reused(test_path, ch
     config.write_text(config.read_text().replace("experiment: second", "experiment: first"))
     repo.index.add(["config.yaml"])
     repo.index.commit("Reuse the first experiment name")
-    with pytest.raises(ValueError, match="first.*second.*archive"):
+    with pytest.raises(pert_exp.WorktreeTargetError, match="first.*second.*archive") as exc:
         generate(test_path, ["first", "second"])
+    assert str(shared_lab / "archive" / "first") in str(exc.value)
 
 
 @pytest.mark.parametrize("kind", ["archive", "work"])
