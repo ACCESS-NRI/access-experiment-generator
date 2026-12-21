@@ -499,7 +499,7 @@ class PerturbationExperiment(BaseExperiment):
         """
         worktrees = {}
         path = None
-        for line in self.gitrepository.repo.git.worktree("list", "--porcelain").splitlines():
+        for line in self.gitrepository.repo.git.worktree("list", "--porcelain", "-z").split("\0"):
             if line.startswith("worktree "):
                 path = Path(line.removeprefix("worktree ")).resolve()
                 worktrees[path] = None
@@ -511,7 +511,6 @@ class PerturbationExperiment(BaseExperiment):
         """
         Get the repository ready for per-branch worktrees before any branch is touched:
           - check that no worktree would land inside the control directory,
-          - forget worktrees whose directories were deleted,
           - move the control directory back to the control branch if a run without worktrees left it
             on a perturbation branch, since git checks out a branch in only one worktree.
         """
@@ -530,8 +529,6 @@ class PerturbationExperiment(BaseExperiment):
                 raise ValueError(f"Each experiment needs a distinct branch name. Got {branch_name!r}.")
             branch_names.add(branch_name)
             self._worktree_path(branch_name)
-
-        self.gitrepository.repo.git.worktree("prune")
 
         control_directory_branch = self._list_worktrees().get(self.directory.resolve())
         if control_directory_branch in branch_names:
@@ -562,7 +559,8 @@ class PerturbationExperiment(BaseExperiment):
                 )
 
         branch_existed = branch_name in local_branches
-        if resolved_path in worktrees:
+        registered = resolved_path in worktrees
+        if registered and path.exists():
             # A registered path can have been replaced or repurposed since the last run.
             repo = GitRepository(path).repo
             if not Path(repo.common_dir).samefile(self.gitrepository.repo.common_dir):
@@ -581,10 +579,18 @@ class PerturbationExperiment(BaseExperiment):
                     f"{path} already exists and is not a worktree of {self.directory}. "
                     f"Move it away so the experiment directory of branch '{branch_name}' can be created."
                 )
-            if branch_existed:
-                self.gitrepository.repo.git.worktree("add", str(path), branch_name)
-            else:
-                self.gitrepository.repo.git.worktree("add", "--detach", str(path), self.control_branch_name)
+            # Replace only this missing registration. A global prune can discard unrelated worktrees
+            # on temporarily unavailable filesystems. A single --force still respects Git's locks.
+            args = []
+            if registered:
+                expected = branch_name if branch_existed else None
+                if worktrees[resolved_path] != expected:
+                    raise RuntimeError(f"Missing worktree {path} has an unexpected branch. Check git worktree list.")
+                args.append("--force")
+            if not branch_existed:
+                args.append("--detach")
+            start = branch_name if branch_existed else self.control_branch_name
+            self.gitrepository.repo.git.worktree("add", *args, str(path), start)
 
         if branch_existed:
             print(f"-- Branch {branch_name} already exists, using its worktree {path}!")

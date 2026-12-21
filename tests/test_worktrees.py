@@ -282,3 +282,43 @@ def test_replaced_worktree_with_its_own_repository_is_left_alone(test_path, chec
         generate(test_path, ["first"])
 
     assert checkout_calls == []
+
+
+def test_recovery_leaves_unrelated_missing_worktrees_registered(test_path, checkout_calls):
+    repo = git.Repo(test_path / REPO_DIR)
+    other = test_path / "other"
+    repo.git.worktree("add", "-b", "unrelated", str(other), CONTROL_BRANCH)
+    other.rename(test_path / "temporarily-away")
+    generate(test_path, ["first"])
+    shutil.rmtree(test_path / "first")
+
+    generate(test_path, ["first"])
+
+    assert str(other) in repo.git.worktree("list", "--porcelain")
+    assert git.Repo(test_path / "first" / REPO_DIR).active_branch.name == "first"
+
+
+def test_worktree_with_newline_in_parent_path_is_reused(test_path, checkout_calls):
+    parent = test_path / "lab\nname"
+    parent.mkdir()
+    (test_path / REPO_DIR).rename(parent / REPO_DIR)
+    generate(parent, ["first"])
+    heads = branch_heads(parent)
+
+    generate(parent, ["first"])
+
+    assert branch_heads(parent) == heads
+
+
+def test_missing_locked_worktree_stays_locked(test_path, checkout_calls):
+    generate(test_path, ["first"])
+    repo = git.Repo(test_path / REPO_DIR)
+    path = test_path / "first" / REPO_DIR
+    repo.git.worktree("lock", str(path))
+    path.rename(test_path / "away")
+
+    with pytest.raises(git.exc.GitCommandError, match="locked"):
+        generate(test_path, ["first"])
+
+    assert not path.exists()
+    assert "locked" in repo.git.worktree("list", "--porcelain")
