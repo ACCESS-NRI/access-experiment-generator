@@ -157,7 +157,9 @@ git diff ctrl -- ice/cice_in.nml
 
 ### With `use_worktrees: true`
 Each perturbation branch is checked out in its own directory, a git worktree that shares the control directory's
-repository, so the experiments can run at the same time:
+repository. Before running concurrently, check that each experiment has distinct payu `archive` and `work`
+destinations. Leave metadata enabled and omit the fixed `experiment` name for automatic naming.
+
 ```bash
 cd my-experiment/perturb_1/1deg_jra55_ryf
 git diff ctrl -- ice/cice_in.nml

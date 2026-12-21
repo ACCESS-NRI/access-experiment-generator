@@ -44,9 +44,11 @@ prototype-0.1.0/                     # test_path
     └── 1deg_jra55_ryf/              # worktree on branch perturb_2
 ```
 
-Each directory has its own payu metadata and `archive`/`work` symlinks, so you can `payu run` several experiments at
-the same time. Experiment names and `jobname` are the same as without worktrees, because every worktree keeps the
-control directory's name.
+Before running experiments concurrently, check that each has distinct `archive` and `work` destinations.
+Keep payu metadata enabled and omit the fixed `experiment` name for automatic branch-based naming.
+The generator checks names and available links for the control and perturbations in the current plan.
+Within one laboratory, it stops if experiments inherit the same `experiment: shared` or use the same directory name
+with `metadata: {enable: false}`. Each worktree keeps the control directory's name and `jobname`.
 
 A relative `lab_path: ../lab` is resolved from the control directory. In the example above, all three
 experiments use `prototype-0.1.0/lab`. The `PAYU_LAB_PATH` environment variable takes precedence and

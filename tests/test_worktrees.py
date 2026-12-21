@@ -71,6 +71,7 @@ def make_indata(test_path: Path, branches: list[str], use_worktrees: bool = True
     return {
         "test_path": str(test_path),
         "repository_directory": REPO_DIR,
+        "model_type": "test",
         "control_branch_name": CONTROL_BRANCH,
         "keep_uuid": True,
         "use_worktrees": use_worktrees,
@@ -495,3 +496,109 @@ def test_relative_lab_environment_is_restored_on_error(test_path, checkout_calls
     with pytest.raises(RuntimeError, match="checkout failed"):
         generate(test_path, ["first"])
     assert os.environ["PAYU_LAB_PATH"] == "../lab"
+
+
+@pytest.mark.parametrize("settings", ["experiment: shared\n", "metadata:\n  enable: false\n"])
+def test_shared_payu_name_is_rejected_before_creating_worktrees(test_path, real_payu, settings):
+    control = test_path / REPO_DIR
+    config = control / "config.yaml"
+    config.write_text(config.read_text() + settings)
+    repo = git.Repo(control)
+    repo.index.add(["config.yaml"])
+    repo.index.commit("Set a shared Payu name")
+
+    with pytest.raises(ValueError, match="ctrl.*first.*archive"):
+        ExperimentGenerator(real_payu).run()
+
+    assert not (test_path / "first").exists()
+    assert "first" not in branch_heads(test_path)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{"experiment": ["shared", "shared"]}, {"metadata": {"enable": False}}, {"metadata": {"enable": [False]}}],
+)
+def test_planned_config_edits_cannot_merge_experiment_names(test_path, checkout_calls, changes):
+    plan = make_indata(test_path, ["first", "second"])
+    plan["Perturbation_Experiment"]["Parameter_block1"]["config.yaml"].update(changes)
+    with pytest.raises(ValueError, match="first.*second.*archive"):
+        pert_exp.PerturbationExperiment(test_path / REPO_DIR, plan).manage_perturb_expt()
+    assert checkout_calls == []
+
+
+def test_existing_branches_with_distinct_fixed_names_can_be_reused(test_path, checkout_calls):
+    generate(test_path, ["first", "second"])
+    for branch in ["first", "second"]:
+        directory = test_path / branch / REPO_DIR
+        config = directory / "config.yaml"
+        config.write_text(config.read_text() + f"experiment: {branch}\n")
+        repo = git.Repo(directory)
+        repo.index.add(["config.yaml"])
+        repo.index.commit("Use a distinct experiment name")
+    heads = branch_heads(test_path)
+    generate(test_path, ["first", "second"])
+    assert branch_heads(test_path) == heads
+
+    config.write_text(config.read_text().replace("experiment: second", "experiment: first"))
+    repo.index.add(["config.yaml"])
+    repo.index.commit("Reuse the first experiment name")
+    with pytest.raises(ValueError, match="first.*second.*archive"):
+        generate(test_path, ["first", "second"])
+
+
+@pytest.mark.parametrize("kind", ["archive", "work"])
+def test_resolved_payu_links_must_be_distinct(test_path, checkout_calls, kind):
+    generate(test_path, ["first", "second"])
+    target = test_path / "shared"
+    target.mkdir()
+    (test_path / "alias").symlink_to(target)
+    (test_path / "first" / REPO_DIR / kind).symlink_to(target)
+    (test_path / "second" / REPO_DIR / kind).symlink_to(test_path / "alias")
+
+    with pytest.raises(ValueError, match=f"first.*second.*{kind}"):
+        generate(test_path, ["first", "second"])
+
+
+def test_planned_name_cannot_match_the_control_archive(test_path, real_payu):
+    plan = real_payu
+    ExperimentGenerator(plan).run()
+    name = (test_path / REPO_DIR / "archive").resolve(strict=True).name
+    heads = branch_heads(test_path)
+    plan.update(new_uuid=False, keep_uuid=True)
+    plan["Perturbation_Experiment"]["Parameter_block1"]["config.yaml"]["experiment"] = [name, "different"]
+
+    with pytest.raises(ValueError, match="ctrl.*first.*archive"):
+        ExperimentGenerator(plan).run()
+    assert branch_heads(test_path) == heads
+
+
+def test_same_name_in_distinct_laboratories_is_allowed(test_path, checkout_calls, monkeypatch):
+    monkeypatch.delenv("PAYU_LAB_PATH", raising=False)
+    generate(test_path, ["first", "second"])
+    for branch in ["first", "second"]:
+        directory = test_path / branch / REPO_DIR
+        config = directory / "config.yaml"
+        config.write_text(config.read_text() + f"experiment: same\nlaboratory: {test_path / branch / 'lab'}\n")
+        repo = git.Repo(directory)
+        repo.index.add(["config.yaml"])
+        repo.index.commit("Use a separate laboratory")
+
+    heads = branch_heads(test_path)
+    generate(test_path, ["first", "second"])
+    assert branch_heads(test_path) == heads
+
+
+def test_relative_shortpath_uses_the_future_checkout_directory(test_path, real_payu):
+    control = test_path / REPO_DIR
+    config = control / "config.yaml"
+    config.write_text(config.read_text() + "experiment: same\nshortpath: ../local\n")
+    repo = git.Repo(control)
+    repo.index.add(["config.yaml"])
+    repo.index.commit("Use a laboratory relative to each checkout")
+    real_payu["lab_path"] = None
+
+    ExperimentGenerator(real_payu).run()
+
+    for parent in (test_path, test_path / "first", test_path / "second"):
+        archive = (parent / REPO_DIR / "archive").resolve(strict=True)
+        assert archive.is_relative_to(parent / "local")

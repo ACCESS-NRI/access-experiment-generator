@@ -4,11 +4,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from collections.abc import Mapping  # , Sequence  # , Hashable
 from payu.branch import checkout_branch
+from payu.fsops import read_config
+from payu.laboratory import Laboratory
 from .base_experiment import BaseExperiment
 from payu.git_utils import GitRepository
 from .config_file_updater import ConfigFileUpdater, _configuration_path, _is_namelist
 from .common_var import BRANCH_KEY, _is_removed_str, _is_preserved_str, _is_seq
-from .utils import _strip_preserved
+from .utils import _strip_preserved, update_config_entries
 from .state_store import RemoveStateStore
 
 
@@ -40,6 +42,67 @@ class ExperimentDefinition:
     block_name: str
     branch_name: str
     file_params: dict[str, dict]
+
+
+class _WorktreeTargets:
+    """Check predicted Payu destinations and actual symlinks in the same registry."""
+
+    def __init__(self, control: Path, lab_path: str | Path | None, model_type: str):
+        override = os.environ.get("PAYU_LAB_PATH", lab_path)
+        self.lab_path = (control / override).resolve() if override else None
+        self.model_type = model_type
+        self.targets: dict[Path, str] = {}
+
+    def _reserve(self, branch: str, kind: str, path: Path) -> None:
+        target = path.resolve()
+        previous = self.targets.setdefault(target, branch)
+        if previous != branch:
+            raise ValueError(
+                f"Branches '{previous}' and '{branch}' share Payu {kind} target {target}. "
+                "Use distinct experiment names or enable metadata and remove the fixed experiment name."
+            )
+
+    def _check_name(self, branch: str, directory: Path, config: dict, config_path: Path) -> None:
+        name = config.get("experiment")
+        if not name or not name.strip():
+            if config.get("metadata", {}).get("enable", True):
+                return  # Payu assigns a branch/UUID name at checkout.
+            name = directory.name
+
+        lab = self.lab_path
+        if lab is None:
+            # Ask Payu to apply its own project, user and shortpath defaults.
+            # Constructing Laboratory sets the process umask even without initialize().
+            previous_umask = os.umask(0o077)
+            try:
+                laboratory = Laboratory(self.model_type, config_path)
+                lab = directory / laboratory.get_default_lab_path(config)
+            finally:
+                os.umask(previous_umask)
+        for kind in ("archive", "work"):
+            self._reserve(branch, kind, lab / kind / name)
+
+    def check_config(self, branch: str, directory: Path, files: dict, *, source: Path | None = None) -> None:
+        # Payu checks out the branch before the generator applies config.yaml edits.
+        # Check both the checkout name and the name a subsequent run would use.
+        # For a new branch, read the control files but resolve shortpath in the future worktree.
+        config_path = (source or directory) / "config.yaml"
+        config = read_config(config_path)
+        self._check_name(branch, directory, config, config_path)
+        for filename, params in files.items():
+            if Path(filename) == Path("config.yaml") and isinstance(params, Mapping):
+                keys = {"experiment", "metadata", "laboratory", "shortpath", "project", "user"}
+                changes = {k: v for k, v in params.items() if k in keys}
+                if changes:
+                    update_config_entries(config, changes)
+                    self._check_name(branch, directory, config, config_path)
+
+    def check_links(self, branch: str, directory: Path) -> None:
+        # Payu can also select a legacy archive. The work link may not exist until setup.
+        for kind in ("archive", "work"):
+            link = directory / kind
+            if link.is_symlink():
+                self._reserve(branch, kind, link)
 
 
 class PerturbationExperiment(BaseExperiment):
@@ -209,12 +272,21 @@ class PerturbationExperiment(BaseExperiment):
 
         if self.use_worktrees:
             self._prepare_worktrees(experiment_definitions, local_branches)
+            targets = _WorktreeTargets(self.directory, self.lab_path, self.model_type)
+            targets.check_config(self.control_branch_name, self.directory, {})
+            targets.check_links(self.control_branch_name, self.directory)
+            for definition in experiment_definitions:
+                if definition.branch_name not in local_branches:
+                    # New worktrees inherit the control configuration.
+                    path = self._worktree_path(definition.branch_name)
+                    targets.check_config(definition.branch_name, path, definition.file_params, source=self.directory)
 
         # setup each experiment (create branch names and print actions)
         experiment_directories = []
         for expt_def in experiment_definitions:
             if self.use_worktrees:
-                directory = self._setup_worktree(expt_def, local_branches)
+                directory = self._setup_worktree(expt_def, local_branches, targets)
+                targets.check_links(expt_def.branch_name, directory)
                 gitrepository = GitRepository(directory)
             else:
                 self._setup_branch(expt_def, local_branches)
@@ -271,6 +343,14 @@ class PerturbationExperiment(BaseExperiment):
                         total_exps,
                         unwrap_broadcast_scalars=_is_namelist(str(filename)) or filename == "nuopc.runconfig",
                     )
+                    if self.use_worktrees and Path(filename) == Path("config.yaml"):
+                        # A broadcast boolean must stay scalar even when adding the entire
+                        # metadata block. Payu treats a non-empty list such as [False] as true.
+                        metadata = run_specific_params.get("metadata")
+                        if isinstance(metadata, Mapping):
+                            enabled = metadata.get("enable")
+                            if isinstance(enabled, list) and len(enabled) == 1 and isinstance(enabled[0], bool):
+                                metadata["enable"] = enabled[0]
                     single_run_file_params[filename] = run_specific_params
 
                 experiment_definitions.append(
@@ -564,7 +644,7 @@ class PerturbationExperiment(BaseExperiment):
             )
             self._checkout_existing_branch(self.control_branch_name)
 
-    def _setup_worktree(self, expt_def: ExperimentDefinition, local_branches: dict) -> Path:
+    def _setup_worktree(self, expt_def: ExperimentDefinition, local_branches: dict, targets: _WorktreeTargets) -> Path:
         """
         Set up the worktree of a perturbation branch and return its directory.
 
@@ -619,6 +699,7 @@ class PerturbationExperiment(BaseExperiment):
             self.gitrepository.repo.git.worktree("add", *args, str(path), start)
 
         if branch_existed:
+            targets.check_config(branch_name, path, expt_def.file_params)
             print(f"-- Branch {branch_name} already exists, using its worktree {path}!")
             self._checkout_existing_branch(branch_name, path)
         else:
