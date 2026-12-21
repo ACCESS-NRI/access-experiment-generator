@@ -322,3 +322,69 @@ def test_missing_locked_worktree_stays_locked(test_path, checkout_calls):
 
     assert not path.exists()
     assert "locked" in repo.git.worktree("list", "--porcelain")
+
+
+def test_switch_to_worktrees_restores_control_when_plan_changes(test_path, checkout_calls):
+    generate(test_path, ["old"], use_worktrees=False)
+    heads = branch_heads(test_path)
+    checkout_calls.clear()
+
+    generate(test_path, ["new"])
+
+    assert git.Repo(test_path / REPO_DIR).active_branch.name == CONTROL_BRANCH
+    assert [call["branch_name"] for call in checkout_calls] == [CONTROL_BRANCH, "new"]
+    assert branch_heads(test_path)["old"] == heads["old"]
+    assert git.Repo(test_path / "new" / REPO_DIR).head.commit.parents[0].hexsha == heads[CONTROL_BRANCH]
+
+
+def test_switch_to_worktrees_leaves_dirty_control_checkout_alone(test_path, checkout_calls):
+    generate(test_path, ["old"], use_worktrees=False)
+    control = test_path / REPO_DIR
+    (control / "ice_in").write_text("local edits")
+    checkout_calls.clear()
+
+    with pytest.raises(RuntimeError, match="uncommitted"):
+        generate(test_path, ["new"])
+
+    assert git.Repo(control).active_branch.name == "old"
+    assert (control / "ice_in").read_text() == "local edits"
+    assert checkout_calls == []
+
+
+def test_control_updates_do_not_commit_local_edits_in_worktree_mode(test_path, checkout_calls):
+    control = test_path / REPO_DIR
+    heads = branch_heads(test_path)
+    (control / "ice_in").write_text("local edits")
+    plan = make_indata(test_path, ["first"])
+    plan["Control_Experiment"] = {}
+
+    with pytest.raises(RuntimeError, match="uncommitted"):
+        pert_exp.PerturbationExperiment(control, plan).manage_control_expt()
+
+    assert branch_heads(test_path) == heads
+    assert checkout_calls == []
+
+
+def test_missing_control_branch_cannot_receive_updates_on_another_branch(test_path, checkout_calls):
+    control = test_path / REPO_DIR
+    heads = branch_heads(test_path)
+    plan = make_indata(test_path, ["first"])
+    plan["control_branch_name"] = "missing"
+    plan["Control_Experiment"] = {"config.yaml": {"queue": "express"}}
+
+    with pytest.raises(ValueError, match="missing"):
+        pert_exp.PerturbationExperiment(control, plan).manage_control_expt()
+
+    assert branch_heads(test_path) == heads
+    assert checkout_calls == []
+
+
+def test_detached_control_is_left_alone(test_path, checkout_calls):
+    repo = git.Repo(test_path / REPO_DIR)
+    repo.git.checkout("--detach")
+
+    with pytest.raises(RuntimeError, match="Check out"):
+        generate(test_path, ["first"])
+
+    assert repo.head.is_detached
+    assert checkout_calls == []

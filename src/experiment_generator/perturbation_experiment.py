@@ -118,6 +118,16 @@ class PerturbationExperiment(BaseExperiment):
             **control_kwargs,
         )
 
+    def _check_control_checkout(self, branches) -> None:
+        """Protect the control checkout before switching or committing in worktree mode."""
+        if self.control_branch_name not in branches:
+            raise ValueError(f"Control branch '{self.control_branch_name}' is missing from {self.directory}.")
+        repo = self.gitrepository.repo
+        if repo.head.is_detached:
+            raise RuntimeError(f"Check out '{self.control_branch_name}' in {self.directory} before continuing.")
+        if repo.is_dirty():
+            raise RuntimeError(f"Commit or stash uncommitted changes in {self.directory} before generating worktrees.")
+
     def manage_control_expt(self) -> None:
         """
         Update files for the control branch (name held in `self.control_branch_name`).
@@ -133,6 +143,8 @@ class PerturbationExperiment(BaseExperiment):
 
         # Ensure we are on the control branch
         branch_names = {i.name for i in self.gitrepository.repo.branches}
+        if self.use_worktrees:
+            self._check_control_checkout(branch_names)
         if self.control_branch_name in branch_names:
             self._checkout_existing_branch(self.control_branch_name)
 
@@ -186,7 +198,7 @@ class PerturbationExperiment(BaseExperiment):
         local_branches = self.gitrepository.local_branches_dict()
 
         if self.use_worktrees:
-            self._prepare_worktrees(experiment_definitions)
+            self._prepare_worktrees(experiment_definitions, local_branches)
 
         # setup each experiment (create branch names and print actions)
         experiment_directories = []
@@ -507,7 +519,7 @@ class PerturbationExperiment(BaseExperiment):
                 worktrees[path] = line.removeprefix("branch refs/heads/")
         return worktrees
 
-    def _prepare_worktrees(self, experiment_definitions: list[ExperimentDefinition]) -> None:
+    def _prepare_worktrees(self, experiment_definitions: list[ExperimentDefinition], local_branches: dict) -> None:
         """
         Get the repository ready for per-branch worktrees before any branch is touched:
           - check that no worktree would land inside the control directory,
@@ -530,8 +542,10 @@ class PerturbationExperiment(BaseExperiment):
             branch_names.add(branch_name)
             self._worktree_path(branch_name)
 
-        control_directory_branch = self._list_worktrees().get(self.directory.resolve())
-        if control_directory_branch in branch_names:
+        # Control_Experiment may have been omitted, and the previous plan may have used other branches.
+        self._check_control_checkout(local_branches)
+        control_directory_branch = self.gitrepository.repo.active_branch.name
+        if control_directory_branch != self.control_branch_name:
             print(
                 f"-- Control directory is on branch {control_directory_branch}, "
                 f"switching it back to {self.control_branch_name}!"
