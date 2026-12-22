@@ -52,6 +52,10 @@ Control_Experiment: {}
 Use a new destination and a control branch name that does not already exist in the source repository.
 Give perturbations names distinct from the control and source branches. On reruns, the generator
 checks that the control and each reused perturbation still contain their recorded generated commits.
+If generation leaves a branch at the original source commit (for example, with `keep_uuid: true`
+and no edits), keep that exact commit for reuse. A later source commit also contains the original
+one, so its history alone cannot establish that the branch belongs to this experiment.
+
 Leave `control` unset in `config.yaml` and in the plan so payu writes metadata to the new checkout.
 Omit `config_path` to use the destination's `config.yaml`. Both `config.yaml` and `metadata.yaml`
 must be regular files when present because payu writes to them during checkout.

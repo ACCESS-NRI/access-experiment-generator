@@ -155,7 +155,14 @@ class ExperimentGenerator(BaseExperiment):
         for branch in (self.control_branch_name, *self._source_branches()):
             if branch in repo.heads:
                 anchor = anchors.get(branch)
-                if not anchor or not repo.is_ancestor(repo.commit(anchor), repo.heads[branch].commit):
+                tip = repo.heads[branch].commit
+                # With keep_uuid and no edits, payu may leave the branch at the archived commit.
+                # Its descendants alone cannot distinguish this experiment from later source runs.
+                if anchor == self.start_point and tip.hexsha != anchor:
+                    raise ValueError(
+                        f"Branch '{branch}' has unverified provenance. Restore {anchor} or choose a new destination."
+                    )
+                if not anchor or not repo.is_ancestor(repo.commit(anchor), tip):
                     raise ValueError(f"Branch '{branch}' has unverified provenance. Choose a new destination.")
 
     def _source_branches(self):

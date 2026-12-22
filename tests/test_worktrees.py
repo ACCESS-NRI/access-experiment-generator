@@ -1421,11 +1421,16 @@ def test_source_payu_files_are_checked_again_on_reuse(test_path, archived_plan):
 
 
 @pytest.mark.parametrize("worktrees", [False, True])
-def test_replaced_control_cannot_seed_a_new_perturbation(test_path, archived_plan, worktrees):
-    archived_plan.update(use_worktrees=worktrees, source_restart=False)
+@pytest.mark.parametrize("keep_uuid", [False, True])
+def test_replaced_control_cannot_seed_a_new_perturbation(test_path, archived_plan, worktrees, keep_uuid):
+    archived_plan.update(use_worktrees=worktrees, source_restart=False, keep_uuid=keep_uuid)
     ExperimentGenerator(archived_plan).run()
     target = test_path / "derived"
     repo = git.Repo(target / REPO_DIR)
+    if keep_uuid:
+        # No new UUID, restart or control edits means there is no distinct control commit.
+        assert repo.commit("derived_control") == repo.commit("origin/ctrl~1")
+        ExperimentGenerator(archived_plan).run()
     repo.git.checkout("-B", "derived_control", "origin/ctrl")
     archived_plan["keep_uuid"] = True
     archived_plan["Perturbation_Experiment"]["additional"] = {"branches": ["third"]}
