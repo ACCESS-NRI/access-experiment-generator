@@ -1421,8 +1421,15 @@ def test_source_payu_files_are_checked_again_on_reuse(test_path, archived_plan):
 
 
 @pytest.mark.parametrize("worktrees", [False, True])
-@pytest.mark.parametrize("keep_uuid", [False, True])
-def test_replaced_control_cannot_seed_a_new_perturbation(test_path, archived_plan, worktrees, keep_uuid):
+@pytest.mark.parametrize("keep_uuid, uppercase", [(False, False), (True, False), (True, True)])
+def test_replaced_control_cannot_seed_a_new_perturbation(test_path, archived_plan, worktrees, keep_uuid, uppercase):
+    import json
+
+    if uppercase:
+        job = test_path / "archive" / "payu_jobs" / "0" / "run" / "job.json"
+        record = json.loads(job.read_text())
+        record["payu_run_id"] = record["payu_run_id"].upper()
+        job.write_text(json.dumps(record))
     archived_plan.update(use_worktrees=worktrees, source_restart=False, keep_uuid=keep_uuid)
     ExperimentGenerator(archived_plan).run()
     target = test_path / "derived"

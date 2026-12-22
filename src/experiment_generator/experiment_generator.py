@@ -158,7 +158,7 @@ class ExperimentGenerator(BaseExperiment):
                 tip = repo.heads[branch].commit
                 # With keep_uuid and no edits, payu may leave the branch at the archived commit.
                 # Its descendants alone cannot distinguish this experiment from later source runs.
-                if anchor == self.start_point and tip.hexsha != anchor:
+                if anchor == self.start_point.lower() and tip.hexsha != anchor:
                     raise ValueError(
                         f"Branch '{branch}' has unverified provenance. Restore {anchor} or choose a new destination."
                     )
