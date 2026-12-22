@@ -176,4 +176,7 @@ and the shared path. [Resolve the conflict](documentation/docs/pages/Yaml-guide.
 and rerun the generator before starting the experiments.
 
 Git checks out a branch in only one worktree, so use the listed directory instead of `git checkout perturb_1` in the control directory.
-The [ACCESS experiment runner](https://github.com/ACCESS-NRI/access-experiment-runner) does not support this layout yet.
+
+[ACCESS Experiment Runner v0.4.0 or later](https://github.com/ACCESS-NRI/access-experiment-runner/tree/v0.4.0#experiments-generated-with-use_worktrees)
+automatically detects and reuses the perturbation worktrees. Use the same `test_path` and
+`repository_directory` in both plans. Set `use_worktrees` only in the generator plan.

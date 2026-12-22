@@ -99,8 +99,13 @@ without a slash, since it also names a directory and a state file. Avoid the con
 `repository_directory`. The generator rejects symlinks at either level of a perturbation directory.
 
 !!! note
-    The [ACCESS experiment runner](https://github.com/ACCESS-NRI/access-experiment-runner) does not support
-    experiments generated with `use_worktrees` yet. Until it does, run them with payu directly.
+    [ACCESS Experiment Runner v0.4.0 or later](https://github.com/ACCESS-NRI/access-experiment-runner/tree/v0.4.0#experiments-generated-with-use_worktrees)
+    runs perturbations directly from their worktrees and preserves their experiment UUIDs.
+    Use the same `test_path` and `repository_directory` in both plans. If you specify `lab_path`,
+    use the same laboratory. Only the generator needs `use_worktrees: true`.
+
+    The runner clones branches without a linked worktree, such as `ctrl`. Set `keep_uuid: true`
+    in the runner plan to preserve the control experiment's UUID when cloning it.
 
 ## 2. Control experiment edits
 
