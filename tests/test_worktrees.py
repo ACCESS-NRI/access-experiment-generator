@@ -1152,3 +1152,57 @@ def test_archived_run_pins_control_and_restart_after_source_advances(test_path, 
         assert metadata["parent_experiment"] == parent
     assert repo.head.commit.hexsha != selected
     assert not repo.is_dirty()
+
+    # Reuse the same Python plan without leaking derived restart values into it.
+    assert "restart_path" not in real_payu
+    before = branch_heads(target)
+    ExperimentGenerator(real_payu).run()
+    assert branch_heads(target) == before
+
+    # Even the same commit can produce different restart states on different runs.
+    other = archive / "payu_jobs" / "1" / "run"
+    other.mkdir(parents=True)
+    (other / "101.json").write_text(json.dumps({**job, "payu_current_run": 1}))
+    (archive / "restart001").mkdir()
+    with pytest.raises(ValueError, match="different source"):
+        ExperimentGenerator({**real_payu, "source_run": 1}).run()
+    assert branch_heads(target) == before
+    assert not result.is_dirty()
+
+    # A local provenance record alone cannot establish that the branch is still valid.
+    result.heads["derived_control"].set_commit(result.commit(selected).parents[0])
+    with pytest.raises(ValueError, match="no longer contains the source commit"):
+        ExperimentGenerator(real_payu).run()
+
+
+@pytest.mark.parametrize("destination", ["source", "unrelated"])
+def test_source_plan_never_edits_an_unverified_destination(test_path, checkout_calls, destination):
+    import json
+
+    source = test_path / REPO_DIR
+    repo = git.Repo(source)
+    jobs = test_path / "production" / "payu_jobs" / "0" / "run"
+    jobs.mkdir(parents=True)
+    job = {
+        "payu_current_run": 0,
+        "payu_run_status": 0,
+        "payu_control_path": str(source),
+        "payu_run_id": repo.head.commit.hexsha,
+    }
+    (jobs / "100.json").write_text(json.dumps(job))
+    target = source
+    if destination == "unrelated":
+        target = test_path / "unrelated"
+        git.Repo.clone_from(source, target)
+    plan = make_indata(test_path, ["first"])
+    plan.update(
+        source_experiment_path=str(jobs / "100.json"),
+        repository_directory=target.name,
+        Control_Experiment={"config.yaml": {"queue": "express"}},
+    )
+    original = (target / "config.yaml").read_bytes()
+    with pytest.raises(ValueError, match="new destination"):
+        ExperimentGenerator(plan).run()
+    assert checkout_calls == []
+    assert (target / "config.yaml").read_bytes() == original
+    assert not repo.is_dirty()

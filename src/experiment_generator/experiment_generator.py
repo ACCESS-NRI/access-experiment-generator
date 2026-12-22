@@ -1,9 +1,11 @@
+import json
 import re
 import shlex
 from contextlib import chdir
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import git
 import payu.branch
 from payu.branch import clone
 from payu.git_utils import git_clone
@@ -35,6 +37,9 @@ class ExperimentGenerator(BaseExperiment):
         Args:
             indata (dict): Dictionary containing input settings from the YAML input.
         """
+        if indata.get("source_experiment_path"):
+            # Reusing a Python plan must not turn the inferred restart into an explicit one.
+            indata = indata.copy()
         apply_source_experiment(indata)
         super().__init__(indata)
 
@@ -42,13 +47,52 @@ class ExperimentGenerator(BaseExperiment):
         """
         Main function to set up experiments.
         """
+        from_run = bool(self.indata.get("source_experiment_path"))
+        existing = self.directory.exists()
+        if from_run:
+            self._validate_source_destination()
         self._create_test_path()
         self._validate_model_type()
         self._clone_repository()
+        if from_run and not existing:
+            self._source_record().write_text(self._source_identity(), encoding="utf-8")
         experiment = PerturbationExperiment(self.directory, self.indata)
         experiment.manage_control_expt()
         if self.perturbation_enabled:
             experiment.manage_perturb_expt()
+
+    def _source_record(self) -> Path:
+        # Local to this clone, independent of which branch is currently checked out.
+        return self.directory / ".git" / "experiment-generator-source.json"
+
+    def _source_identity(self) -> str:
+        return json.dumps(
+            {
+                "commit": self.start_point,
+                "run": self.indata["source_run"],
+                "parent": self.parent_experiment,
+                "restart": str(self.restart_path) if self.restart_path else None,
+                "control": self.control_branch_name,
+                "repository": str(Path(self.repository_url).resolve()),
+            },
+            sort_keys=True,
+        )
+
+    def _validate_source_destination(self) -> None:
+        """Never apply an archived plan to its own source or to an unrelated checkout."""
+        if self.directory.is_relative_to(Path(self.repository_url).resolve()):
+            raise ValueError("Choose a new destination outside the source repository.")
+        if not self.directory.exists():
+            return
+
+        record = self._source_record()
+        if not record.is_file() or record.read_text(encoding="utf-8") != self._source_identity():
+            raise ValueError(f"{self.directory} has an unknown or different source. Choose a new destination.")
+        repo = git.Repo(self.directory)
+        if self.control_branch_name not in repo.heads or not repo.is_ancestor(
+            repo.commit(self.start_point), repo.heads[self.control_branch_name].commit
+        ):
+            raise ValueError("The control branch no longer contains the source commit. Choose a new destination.")
 
     def _create_test_path(self) -> None:
         """
