@@ -14,6 +14,7 @@ from payu.models import index as model_index
 from ruamel.yaml import YAML
 from .perturbation_experiment import PerturbationExperiment, _WorktreeTargets
 from .base_experiment import BaseExperiment
+from .common_var import _is_preserved_str
 from .source_experiment import apply_source_experiment
 
 # directly use Payu api
@@ -61,6 +62,7 @@ class ExperimentGenerator(BaseExperiment):
             experiment.manage_perturb_expt()
         if from_run:
             repo = git.Repo(self.directory)
+            self._check_source_configs(repo)
             for branch in self._source_branches():
                 anchors[branch] = repo.heads[branch].commit.hexsha
             record = {**self._source_identity(), "branches": anchors}
@@ -87,6 +89,13 @@ class ExperimentGenerator(BaseExperiment):
         for changes in self._source_config_edits():
             if "control" in changes:
                 raise ValueError("Omit config.yaml control overrides when deriving an experiment from a source run.")
+            if self.indata.get("source_restart") and "restart" in changes:
+                restart = changes["restart"]
+                values = restart if isinstance(restart, list) else [restart]
+                if not values or any(not _is_preserved_str(v) and v != str(self.restart_path) for v in values):
+                    raise ValueError(
+                        f"source_restart selects {self.restart_path}. Omit config.yaml restart edits or use PRESERVE."
+                    )
         if not self.directory.exists():
             return {}
 
@@ -105,6 +114,11 @@ class ExperimentGenerator(BaseExperiment):
         if repo.is_dirty():
             raise ValueError(f"Commit or stash changes in {self.directory} before reusing the derived experiment.")
         self._check_source_branches(repo, anchors)
+        self._check_source_configs(repo)
+        return anchors
+
+    def _check_source_configs(self, repo: git.Repo) -> None:
+        """Verify the committed settings before reusing a checkout and before recording its source."""
         for branch in {self.control_branch_name, *self._source_branches()}:
             if branch in repo.heads:
                 checkout = self.directory
@@ -112,7 +126,11 @@ class ExperimentGenerator(BaseExperiment):
                     checkout = self.directory.parent / branch / self.directory.name
                 config = YAML(typ="safe").load(repo.heads[branch].commit.tree["config.yaml"].data_stream.read())
                 _WorktreeTargets._check_control(branch, checkout, config)
-        return anchors
+                if self.indata.get("source_restart") and config.get("restart") != str(self.restart_path):
+                    raise ValueError(
+                        f"Branch '{branch}' must use restart {self.restart_path}. "
+                        "Restore its config.yaml or choose a new destination."
+                    )
 
     def _check_source_branches(self, repo: git.Repo, anchors: dict[str, str]) -> None:
         """Distinguish generated experiments from branches inherited by git clone."""

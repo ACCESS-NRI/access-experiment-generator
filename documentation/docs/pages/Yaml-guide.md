@@ -79,6 +79,10 @@ in `restart_metadata.yaml` with the selected job. A mismatch stops generation. A
 a recorded commit raises a warning for a single successful job. If multiple attempts succeeded, a job
 JSON alone cannot identify the restart, so a matching restart commit is required.
 
+With automatic restart selection, omit `config.yaml.restart` from both the control and perturbation
+edits, use `PRESERVE`, or repeat the same absolute path. Removing or replacing the selected restart
+is rejected. The generator checks the committed paths again before reusing an experiment.
+
 Conflicting explicit settings are rejected. If the matching restart has been pruned, choose a retained run.
 To supply your own restart, omit `source_restart` and set `restart_path` instead. The generator cannot
 verify that a manually supplied restart belongs to the selected run. Without either option, the generator

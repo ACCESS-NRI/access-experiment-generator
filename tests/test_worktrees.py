@@ -1331,3 +1331,46 @@ def test_source_rerun_can_add_a_new_perturbation(test_path, archived_plan):
     assert branch_heads(target).items() >= before.items()
     repo = git.Repo(target / REPO_DIR)
     assert repo.is_ancestor(repo.commit("derived_control"), repo.commit("third"))
+
+
+@pytest.mark.parametrize("section", ["control", "perturbation"])
+@pytest.mark.parametrize("override", ["REMOVE", "/another/restart001", None, ["PRESERVE", "REMOVE"]])
+def test_source_restart_conflicts_are_rejected_before_clone(test_path, archived_plan, monkeypatch, section, override):
+    block = archived_plan["Control_Experiment"]
+    if section == "perturbation":
+        block = archived_plan["Perturbation_Experiment"]["Parameter_block1"]
+    block.setdefault("config.yaml", {})["restart"] = override
+    clone = Mock(side_effect=AssertionError("Unexpected clone"))
+    monkeypatch.setattr(ExperimentGenerator, "_clone_repository", clone)
+    with pytest.raises(ValueError, match="source_restart.*restart"):
+        ExperimentGenerator(archived_plan).run()
+    clone.assert_not_called()
+    assert not (test_path / "derived").exists()
+
+
+@pytest.mark.parametrize("worktrees", [False, True])
+def test_source_restart_allows_matching_and_preserved_values(test_path, archived_plan, worktrees):
+    restart = str(test_path / "archive" / "restart000")
+    archived_plan["use_worktrees"] = worktrees
+    archived_plan["Control_Experiment"] = {"config.yaml": {"restart": restart}}
+    block = archived_plan["Perturbation_Experiment"]["Parameter_block1"]
+    block["config.yaml"]["restart"] = ["PRESERVE", restart]
+    ExperimentGenerator(archived_plan).run()
+    target = test_path / "derived"
+    repo = git.Repo(target / REPO_DIR)
+    for branch in ["derived_control", "first", "second"]:
+        config = YAMLParser().parse(repo.git.show(f"{branch}:config.yaml"))
+        assert config["restart"] == restart
+
+    path = (target / "first" / REPO_DIR) if worktrees else (target / REPO_DIR)
+    if not worktrees:
+        repo.git.checkout("first")
+    config = path / "config.yaml"
+    config.write_text(config.read_text().replace(restart, "/other/restart001"))
+    checkout = git.Repo(path)
+    checkout.index.add(["config.yaml"])
+    checkout.index.commit("Change restart outside the plan")
+    before = branch_heads(target)
+    with pytest.raises(ValueError, match="first.*restart"):
+        ExperimentGenerator(archived_plan).run()
+    assert branch_heads(target) == before
