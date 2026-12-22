@@ -31,6 +31,9 @@ The ACCESS experient generator documentation can be found at: https://access-exp
 Full documentation is available at https://access-experiment-generator.access-hive.org.au/
 
 ## Installation
+
+The generator requires Python 3.11 or later and payu 1.4.0 or later.
+
 ### User setup
 
 The `experiment-generator` is installed in the `payu-dev` conda environment:
@@ -89,6 +92,7 @@ repository_directory: 1deg_jra55_ryf # Local directory name for the central repo
 control_branch_name: ctrl
 keep_uuid: false # Keep a pre-existing UUID. If true, this overrides new_uuid.
 new_uuid: false # Generate a fresh UUID for an existing branch. Equivalent to Payu's --new-uuid.
+# use_worktrees: true # Give each perturbation branch its own directory, <test_path>/<branch>/<repository_directory>
 
 Control_Experiment:
   accessom2.nml:
@@ -153,3 +157,26 @@ git branch
 git checkout perturb_1
 git diff ctrl -- ice/cice_in.nml
 ```
+
+### With `use_worktrees: true`
+Set `use_worktrees: true` in your YAML plan and run the generator as usual. It checks the payu
+`archive` and `work` directories for the control and all perturbations in the plan automatically.
+On success it lists the experiment directories. If you set `lab_path` or `PAYU_LAB_PATH`, run the
+command printed by the generator from your chosen directory to keep the same laboratory.
+With the default laboratory, you can run the first perturbation as follows.
+
+```bash
+cd my-experiment/perturb_1/1deg_jra55_ryf
+git diff ctrl -- ice/cice_in.nml
+payu run
+```
+
+If two experiments would write to the same location, the generator stops and names both branches
+and the shared path. [Resolve the conflict](documentation/docs/pages/Yaml-guide.md#perturbation-directories-with-use_worktrees)
+and rerun the generator before starting the experiments.
+
+Git checks out a branch in only one worktree, so use the listed directory instead of `git checkout perturb_1` in the control directory.
+
+[ACCESS Experiment Runner v0.4.0 or later](https://github.com/ACCESS-NRI/access-experiment-runner/tree/v0.4.0#experiments-generated-with-use_worktrees)
+automatically detects and reuses the perturbation worktrees. Use the same `test_path` and
+`repository_directory` in both plans. Set `use_worktrees` only in the generator plan.

@@ -15,6 +15,7 @@ Your experiment plan is a YAML file. This section explains how to write it corre
 | `control_branch_name` | `ctrl`                                               | Control branch name             |
 | `keep_uuid`            | `false`                                              | Keep the UUID unchanged if one exists. For a pre-existing UUID, this overrides `new_uuid`. |
 | `new_uuid`             | `false`                                              | Generate a new UUID and archive when checking out an existing branch, equivalent to payu's `--new-uuid` flag. |
+| `use_worktrees`        | `false`                                              | Check out each perturbation branch in its own directory, a git worktree. See [Perturbation directories](#perturbation-directories-with-use_worktrees). |
 | `Control_Experiment`  |           | Edits to apply to control branch    |
 | `Perturbation_Experiment` | see below                                        | Blocks of perturbations             |
 
@@ -27,6 +28,84 @@ to payu without changing them, so payu's precedence applies: when a pre-existing
 keeps that UUID even if `new_uuid: true` is also set. For an intentional reset after deleting an archive, use
 `keep_uuid: false` with `new_uuid: true`. For later runs that should retain the newly generated identity, use
 `keep_uuid: true` with `new_uuid: false`.
+
+### Perturbation directories with `use_worktrees`
+
+By default, every branch lives in the control directory, and the generator switches between them with
+`payu checkout`. With `use_worktrees: true`, each perturbation branch gets its own directory: a
+[git worktree](https://git-scm.com/docs/git-worktree) that shares the control directory's repository.
+
+```
+prototype-0.1.0/                     # test_path
+├── 1deg_jra55_ryf/                  # control directory, stays on the control branch
+├── perturb_1/
+│   └── 1deg_jra55_ryf/              # worktree on branch perturb_1
+└── perturb_2/
+    └── 1deg_jra55_ryf/              # worktree on branch perturb_2
+```
+
+Run the generator as usual. It automatically checks where payu will store output (`archive`) and
+working files (`work`) for the control and every perturbation in this plan. It uses payu metadata
+even if the `work` link does not exist yet. For the example above, the generator confirms the check
+and lists the experiment directories.
+
+```text
+-- Payu archive and work directories are separate for all 3 experiments in this plan.
+-- Perturbation experiment directories:
+   /path/to/prototype-0.1.0/perturb_1/1deg_jra55_ryf
+   /path/to/prototype-0.1.0/perturb_2/1deg_jra55_ryf
+```
+
+Run each experiment from its listed directory. Each worktree keeps the
+control directory's name and `jobname`.
+
+**If generation stops with a shared path**, the error names the two branches and the directory they
+would share. For example, if both inherit `experiment: shared` from `config.yaml`, remove that fixed
+name and leave metadata enabled so payu names each experiment automatically. If you set names in
+the YAML plan, give each branch a different name. Rerun the generator after correcting the settings.
+On reruns, the generator checks existing worktree destinations before payu can copy metadata into
+an archive. The generator also rejects nested destinations such as `suite` and `suite/member`. Archiving the
+parent could otherwise move files belonging to the other experiment.
+The check covers the current plan and configuration. Rerun it if you change the laboratory or naming settings.
+
+Set `experiment_prefix` in the plan before creating a branch so payu uses that name for its first
+archive. For an existing experiment, a rename without a matching archive stops generation unless you
+explicitly choose a UUID policy. Keeping a UUID does not move the old archive.
+
+Leave `control` unset in `config.yaml` and in the plan. Payu then reads each worktree's own branch
+and metadata. An explicit `control` must be the absolute path of that checkout.
+
+A relative `lab_path: ../lab` is resolved from the control directory. In the example above, all three
+experiments use `prototype-0.1.0/lab`. The `PAYU_LAB_PATH` environment variable takes precedence and
+uses the same base directory. When either override is set, use the command printed by the generator
+from the chosen worktree. For example:
+
+```bash
+env -u PAYU_LAB_PATH payu run --laboratory /path/to/prototype-0.1.0/lab
+```
+
+This removes the environment override for that command only. The absolute path applies to both
+the initial payu invocation and the submitted job. Plain `payu run` does not read your generator plan.
+
+Running the generator again reuses the worktrees, recreates any whose directory was deleted, and moves branches made
+by an earlier run without worktrees into worktrees. Before rerunning, commit or stash tracked changes in each
+worktree and the control directory. Check out the expected branch in each worktree. The generator can resume
+a new worktree left detached at the control commit before branch creation.
+
+git checks out a branch in only one worktree, so `git checkout perturb_1` in the control directory fails. `cd` into
+`perturb_1/1deg_jra55_ryf` instead. Use an unquoted boolean for `use_worktrees` and list the branch
+names even for one experiment, e.g. `branches: [perturb_1]`. Give each perturbation a unique Git branch name
+without a slash, since it also names a directory and a state file. Avoid the control branch name and
+`repository_directory`. The generator rejects symlinks at either level of a perturbation directory.
+
+!!! note
+    [ACCESS Experiment Runner v0.4.0 or later](https://github.com/ACCESS-NRI/access-experiment-runner/tree/v0.4.0#experiments-generated-with-use_worktrees)
+    runs perturbations directly from their worktrees and preserves their experiment UUIDs.
+    Use the same `test_path` and `repository_directory` in both plans. If you specify `lab_path`,
+    use the same laboratory. Only the generator needs `use_worktrees: true`.
+
+    The runner clones branches without a linked worktree, such as `ctrl`. Set `keep_uuid: true`
+    in the runner plan to preserve the control experiment's UUID when cloning it.
 
 ## 2. Control experiment edits
 
