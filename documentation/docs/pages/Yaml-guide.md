@@ -51,7 +51,7 @@ Control_Experiment: {}
 
 Use a new destination and a control branch name that does not already exist in the source repository.
 Give perturbations names distinct from the control and source branches. On reruns, the generator
-checks that each reused perturbation still contains the commit recorded for it after generation.
+checks that the control and each reused perturbation still contain their recorded generated commits.
 Leave `control` unset in `config.yaml` and in the plan so payu writes metadata to the new checkout.
 Omit `config_path` to use the destination's `config.yaml`. Both `config.yaml` and `metadata.yaml`
 must be regular files when present because payu writes to them during checkout.
@@ -91,7 +91,7 @@ verify that a manually supplied restart belongs to the selected run. Without eit
 leaves any `restart` setting in the source configuration in effect.
 
 For repeat generation, the destination records its source in `.git/experiment-generator-source.json`.
-Use a new destination when changing the source run or restart, or if an older checkout has no record.
+Use a new destination when changing the source run or restart, or if an older record lacks branch commits.
 Plans using only `repository_url` and `start_point` do not need this record.
 
 !!! warning "Shared repositories"

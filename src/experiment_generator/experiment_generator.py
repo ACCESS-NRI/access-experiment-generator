@@ -64,7 +64,7 @@ class ExperimentGenerator(BaseExperiment):
         if from_run:
             repo = git.Repo(self.directory)
             self._check_source_configs(repo)
-            for branch in self._source_branches():
+            for branch in (self.control_branch_name, *self._source_branches()):
                 anchors[branch] = repo.heads[branch].commit.hexsha
             record = {**self._source_identity(), "branches": anchors}
             self._source_record().write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
@@ -152,6 +152,7 @@ class ExperimentGenerator(BaseExperiment):
         for branch in self._source_branches():
             if branch == self.control_branch_name or branch in inherited:
                 raise ValueError(f"Choose a perturbation branch name distinct from the control and source: {branch}.")
+        for branch in (self.control_branch_name, *self._source_branches()):
             if branch in repo.heads:
                 anchor = anchors.get(branch)
                 if not anchor or not repo.is_ancestor(repo.commit(anchor), repo.heads[branch].commit):

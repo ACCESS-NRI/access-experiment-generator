@@ -1418,3 +1418,19 @@ def test_source_payu_files_are_checked_again_on_reuse(test_path, archived_plan):
     with pytest.raises(ValueError, match="metadata.yaml"):
         ExperimentGenerator(archived_plan).run()
     assert repo.head.commit == before
+
+
+@pytest.mark.parametrize("worktrees", [False, True])
+def test_replaced_control_cannot_seed_a_new_perturbation(test_path, archived_plan, worktrees):
+    archived_plan.update(use_worktrees=worktrees, source_restart=False)
+    ExperimentGenerator(archived_plan).run()
+    target = test_path / "derived"
+    repo = git.Repo(target / REPO_DIR)
+    repo.git.checkout("-B", "derived_control", "origin/ctrl")
+    archived_plan["keep_uuid"] = True
+    archived_plan["Perturbation_Experiment"]["additional"] = {"branches": ["third"]}
+    before = branch_heads(target)
+    with pytest.raises(ValueError, match="derived_control.*provenance"):
+        ExperimentGenerator(archived_plan).run()
+    assert branch_heads(target) == before
+    assert "third" not in repo.heads
