@@ -1,6 +1,7 @@
 import json
 import re
 import shlex
+import stat
 from collections.abc import Mapping
 from contextlib import chdir
 from pathlib import Path
@@ -86,6 +87,10 @@ class ExperimentGenerator(BaseExperiment):
         """Never apply an archived plan to its own source or to an unrelated checkout."""
         if self.directory.is_relative_to(Path(self.repository_url).resolve()):
             raise ValueError("Choose a new destination outside the source repository.")
+        config = self.directory / "config.yaml"
+        if self.config_path and self.directory / self.config_path != config:
+            raise ValueError(f"Omit config_path or use the destination file {config}.")
+        self.config_path = config
         for changes in self._source_config_edits():
             if "control" in changes:
                 raise ValueError("Omit config.yaml control overrides when deriving an experiment from a source run.")
@@ -117,6 +122,13 @@ class ExperimentGenerator(BaseExperiment):
         self._check_source_configs(repo)
         return anchors
 
+    @staticmethod
+    def _check_payu_files(tree: git.Tree, checkout: Path) -> None:
+        """Payu writes these files during checkout, following any symbolic links."""
+        for name in ("config.yaml", "metadata.yaml"):
+            if (checkout / name).is_symlink() or (name in tree and stat.S_ISLNK(tree[name].mode)):
+                raise ValueError(f"Use a regular file for {name} when deriving an experiment from a source run.")
+
     def _check_source_configs(self, repo: git.Repo) -> None:
         """Verify the committed settings before reusing a checkout and before recording its source."""
         for branch in {self.control_branch_name, *self._source_branches()}:
@@ -124,7 +136,9 @@ class ExperimentGenerator(BaseExperiment):
                 checkout = self.directory
                 if self.use_worktrees and branch != self.control_branch_name:
                     checkout = self.directory.parent / branch / self.directory.name
-                config = YAML(typ="safe").load(repo.heads[branch].commit.tree["config.yaml"].data_stream.read())
+                tree = repo.heads[branch].commit.tree
+                self._check_payu_files(tree, checkout)
+                config = YAML(typ="safe").load(tree["config.yaml"].data_stream.read())
                 _WorktreeTargets._check_control(branch, checkout, config)
                 if self.indata.get("source_restart") and config.get("restart") != str(self.restart_path):
                     raise ValueError(
@@ -224,6 +238,8 @@ class ExperimentGenerator(BaseExperiment):
                 if start not in repo.heads and f"origin/{start}" in repo.refs:
                     start = f"origin/{start}"
                 repo.git.checkout("--detach", repo.commit(start).hexsha)
+            if self.indata.get("source_experiment_path"):
+                self._check_payu_files(repo.head.commit.tree, source)
             revision = repo.head.commit.hexsha
             payu.branch.check_config_path(source / "config.yaml")
             targets = _WorktreeTargets(self.directory, self.lab_path, self.model_type)

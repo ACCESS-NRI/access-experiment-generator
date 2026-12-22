@@ -1374,3 +1374,47 @@ def test_source_restart_allows_matching_and_preserved_values(test_path, archived
     with pytest.raises(ValueError, match="first.*restart"):
         ExperimentGenerator(archived_plan).run()
     assert branch_heads(target) == before
+
+
+@pytest.mark.parametrize("redirect", ["config_path", "config.yaml", "metadata.yaml"])
+def test_source_payu_files_must_stay_in_checkout(test_path, archived_plan, monkeypatch, redirect):
+    import json
+    import payu.branch
+
+    source = test_path / REPO_DIR
+    if redirect == "config_path":
+        archived_plan["config_path"] = str(source / "config.yaml")
+    else:
+        repo = git.Repo(source)
+        path = source / redirect
+        path.rename(test_path / redirect)
+        path.symlink_to(test_path / redirect)
+        repo.index.add([redirect])
+        selected = repo.index.commit("Link to an external payu file")
+        job = test_path / "archive" / "payu_jobs" / "0" / "run" / "job.json"
+        job.write_text(json.dumps({**json.loads(job.read_text()), "payu_run_id": selected.hexsha}))
+
+    checkout = Mock(side_effect=AssertionError("Payu reached before file validation"))
+    monkeypatch.setattr(payu.branch, "checkout_branch", checkout)
+    with pytest.raises(ValueError, match=redirect):
+        ExperimentGenerator(archived_plan).run()
+    checkout.assert_not_called()
+    assert not (test_path / "derived" / REPO_DIR).exists()
+
+
+def test_source_payu_files_are_checked_again_on_reuse(test_path, archived_plan):
+    target = test_path / "derived" / REPO_DIR
+    archived_plan["config_path"] = str(target / "config.yaml")
+    ExperimentGenerator(archived_plan).run()
+    path = target / "metadata.yaml"
+    path.rename(test_path / "metadata.yaml")
+    path.symlink_to(test_path / "metadata.yaml")
+    repo = git.Repo(target)
+    repo.index.add(["metadata.yaml"])
+    repo.index.commit("Redirect metadata outside the checkout")
+    # Check the committed link even when another branch is checked out.
+    repo.git.checkout("ctrl")
+    before = repo.head.commit
+    with pytest.raises(ValueError, match="metadata.yaml"):
+        ExperimentGenerator(archived_plan).run()
+    assert repo.head.commit == before

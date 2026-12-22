@@ -53,6 +53,8 @@ Use a new destination and a control branch name that does not already exist in t
 Give perturbations names distinct from the control and source branches. On reruns, the generator
 checks that each reused perturbation still contains the commit recorded for it after generation.
 Leave `control` unset in `config.yaml` and in the plan so payu writes metadata to the new checkout.
+Omit `config_path` to use the destination's `config.yaml`. Both `config.yaml` and `metadata.yaml`
+must be regular files when present because payu writes to them during checkout.
 You can add a `Perturbation_Experiment` block or enable `use_worktrees` as usual.
 
 For a control directory, the generator follows its `archive` link. For an archive, it checks
