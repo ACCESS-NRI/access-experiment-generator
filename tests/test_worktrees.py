@@ -861,8 +861,8 @@ def test_archive_owned_by_an_omitted_branch_is_not_overwritten(test_path, real_p
     assert metadata.read_bytes() == before
 
 
-@pytest.mark.parametrize("redirect", [True, False])
-def test_fresh_clone_checks_the_selected_start_before_payu(test_path, checkout_calls, monkeypatch, redirect):
+@pytest.mark.parametrize("redirect, by_name", [(True, False), (False, False), (False, True)])
+def test_fresh_clone_checks_the_selected_start_before_payu(test_path, checkout_calls, monkeypatch, redirect, by_name):
     import payu.branch
     import experiment_generator.experiment_generator as generator
 
@@ -879,7 +879,10 @@ def test_fresh_clone_checks_the_selected_start_before_payu(test_path, checkout_c
     selected = repo.index.commit("Select a non-default start")
     plan = make_indata(test_path / "new", ["first"])
     plan.update(
-        repository_url=str(source), existing_branch="main", control_branch_name="trial", start_point=selected.hexsha
+        repository_url=str(source),
+        existing_branch="main",
+        control_branch_name="trial",
+        start_point=CONTROL_BRANCH if by_name else selected.hexsha,
     )
     experiment = ExperimentGenerator(plan)
     experiment._create_test_path()
@@ -1037,3 +1040,61 @@ def test_fresh_control_prefix_uses_default_uuid_policy(test_path, real_payu, mon
     heads = branch_heads(test_path / "new")
     ExperimentGenerator(real_payu).run()
     assert branch_heads(test_path / "new") == heads
+
+
+def test_missing_archive_without_uuid_override_stops_before_perturbations(test_path, checkout_calls, monkeypatch):
+    monkeypatch.delenv("PAYU_LAB_PATH", raising=False)
+    plan = make_indata(test_path, ["first"])
+    plan.update(lab_path=str(test_path / "empty"), keep_uuid=False)
+    heads = branch_heads(test_path)
+
+    with pytest.raises(pert_exp.WorktreeTargetError, match="ctrl.*no matching archive") as error:
+        pert_exp.PerturbationExperiment(test_path / REPO_DIR, plan).manage_perturb_expt()
+
+    assert str(test_path / "empty" / "archive") in str(error.value)
+    assert checkout_calls == []
+    assert branch_heads(test_path) == heads
+
+
+@pytest.mark.parametrize("linked", [True, False])
+def test_refused_control_rename_preserves_config_and_link(test_path, real_payu, linked):
+    control = test_path / REPO_DIR
+    config = control / "config.yaml"
+    original = config.read_bytes()
+    if linked:
+        template = control / "template.yaml"
+        config.rename(template)
+        config.symlink_to(template.name)
+        repo = git.Repo(control)
+        repo.git.add("config.yaml", "template.yaml")
+        repo.index.commit("Use a relative configuration link")
+
+    # The first case replaces the link during the edit. The second leaves
+    # the file untouched because the requested setting is already absent.
+    prefix = "renamed" if linked else "PRESERVE"
+    real_payu.update(new_uuid=False, keep_uuid=False, Control_Experiment={"config.yaml": {"experiment_prefix": prefix}})
+    heads = branch_heads(test_path)
+    with pytest.raises(pert_exp.WorktreeTargetError, match="ctrl.*archive"):
+        ExperimentGenerator(real_payu).run()
+
+    assert config.is_symlink() == linked
+    if linked:
+        assert config.readlink() == Path("template.yaml")
+    assert config.read_bytes() == original
+    assert branch_heads(test_path) == heads
+    assert not git.Repo(control).is_dirty()
+
+
+@pytest.mark.parametrize("branches", ["first", ["group/member"]])
+def test_control_preflight_leaves_invalid_branches_to_plan_validation(test_path, checkout_calls, branches):
+    plan = make_indata(test_path, ["first"])
+    plan["Control_Experiment"] = {}
+    plan["Perturbation_Experiment"]["Parameter_block1"]["branches"] = branches
+    heads = branch_heads(test_path)
+
+    with pytest.raises(ValueError, match="branches must be a list|single directory name"):
+        ExperimentGenerator(plan).run()
+
+    assert [call["branch_name"] for call in checkout_calls] == [CONTROL_BRANCH]
+    assert branch_heads(test_path) == heads
+    assert not (test_path / "group").exists()
