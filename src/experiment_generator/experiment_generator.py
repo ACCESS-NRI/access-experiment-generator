@@ -50,37 +50,37 @@ class ExperimentGenerator(BaseExperiment):
         Main function to set up experiments.
         """
         from_run = bool(self.indata.get("source_experiment_path"))
-        existing = self.directory.exists()
         if from_run:
-            self._validate_source_destination()
+            anchors = self._validate_source_destination()
         self._create_test_path()
         self._validate_model_type()
         self._clone_repository()
-        if from_run and not existing:
-            self._source_record().write_text(self._source_identity(), encoding="utf-8")
         experiment = PerturbationExperiment(self.directory, self.indata)
         experiment.manage_control_expt()
         if self.perturbation_enabled:
             experiment.manage_perturb_expt()
+        if from_run:
+            repo = git.Repo(self.directory)
+            for branch in self._source_branches():
+                anchors[branch] = repo.heads[branch].commit.hexsha
+            record = {**self._source_identity(), "branches": anchors}
+            self._source_record().write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
 
     def _source_record(self) -> Path:
         # Local to this clone, independent of which branch is currently checked out.
         return self.directory / ".git" / "experiment-generator-source.json"
 
-    def _source_identity(self) -> str:
-        return json.dumps(
-            {
-                "commit": self.start_point,
-                "run": self.indata["source_run"],
-                "parent": self.parent_experiment,
-                "restart": str(self.restart_path) if self.restart_path else None,
-                "control": self.control_branch_name,
-                "repository": str(Path(self.repository_url).resolve()),
-            },
-            sort_keys=True,
-        )
+    def _source_identity(self) -> dict:
+        return {
+            "commit": self.start_point,
+            "run": self.indata["source_run"],
+            "parent": self.parent_experiment,
+            "restart": str(self.restart_path) if self.restart_path else None,
+            "control": self.control_branch_name,
+            "repository": str(Path(self.repository_url).resolve()),
+        }
 
-    def _validate_source_destination(self) -> None:
+    def _validate_source_destination(self) -> dict[str, str]:
         """Never apply an archived plan to its own source or to an unrelated checkout."""
         if self.directory.is_relative_to(Path(self.repository_url).resolve()):
             raise ValueError("Choose a new destination outside the source repository.")
@@ -88,10 +88,12 @@ class ExperimentGenerator(BaseExperiment):
             if "control" in changes:
                 raise ValueError("Omit config.yaml control overrides when deriving an experiment from a source run.")
         if not self.directory.exists():
-            return
+            return {}
 
         record = self._source_record()
-        if not record.is_file() or record.read_text(encoding="utf-8") != self._source_identity():
+        saved = json.loads(record.read_text(encoding="utf-8")) if record.is_file() else {}
+        anchors = saved.pop("branches", {})
+        if saved != self._source_identity():
             raise ValueError(f"{self.directory} has an unknown or different source. Choose a new destination.")
         repo = git.Repo(self.directory)
         if self.control_branch_name not in repo.heads or not repo.is_ancestor(
@@ -102,6 +104,7 @@ class ExperimentGenerator(BaseExperiment):
         # Payu may read the current checkout before switching to the requested branch.
         if repo.is_dirty():
             raise ValueError(f"Commit or stash changes in {self.directory} before reusing the derived experiment.")
+        self._check_source_branches(repo, anchors)
         for branch in {self.control_branch_name, *self._source_branches()}:
             if branch in repo.heads:
                 checkout = self.directory
@@ -109,6 +112,18 @@ class ExperimentGenerator(BaseExperiment):
                     checkout = self.directory.parent / branch / self.directory.name
                 config = YAML(typ="safe").load(repo.heads[branch].commit.tree["config.yaml"].data_stream.read())
                 _WorktreeTargets._check_control(branch, checkout, config)
+        return anchors
+
+    def _check_source_branches(self, repo: git.Repo, anchors: dict[str, str]) -> None:
+        """Distinguish generated experiments from branches inherited by git clone."""
+        inherited = {ref.remote_head for ref in repo.remotes.origin.refs}
+        for branch in self._source_branches():
+            if branch == self.control_branch_name or branch in inherited:
+                raise ValueError(f"Choose a perturbation branch name distinct from the control and source: {branch}.")
+            if branch in repo.heads:
+                anchor = anchors.get(branch)
+                if not anchor or not repo.is_ancestor(repo.commit(anchor), repo.heads[branch].commit):
+                    raise ValueError(f"Branch '{branch}' has unverified provenance. Choose a new destination.")
 
     def _source_branches(self):
         for block in (self.perturbation_enabled or {}).values():
@@ -184,6 +199,8 @@ class ExperimentGenerator(BaseExperiment):
         with TemporaryDirectory(dir=self.directory.parent) as staging:
             source = Path(staging) / self.directory.name
             repo = git_clone(self.repository_url, source, self.existing_branch).repo
+            if self.indata.get("source_experiment_path"):
+                self._check_source_branches(repo, {})
             if self.start_point:
                 start = self.start_point
                 if start not in repo.heads and f"origin/{start}" in repo.refs:

@@ -1291,3 +1291,43 @@ def test_archived_rerun_rejects_local_control_redirect(test_path, archived_plan)
     with pytest.raises(ValueError, match="control"):
         ExperimentGenerator(archived_plan).run()
     assert repo.head.commit == before
+
+
+@pytest.mark.parametrize("worktrees", [False, True])
+@pytest.mark.parametrize("branch", ["ctrl", "main", "derived_control"])
+def test_source_branch_collision_stops_before_checkout(test_path, archived_plan, monkeypatch, worktrees, branch):
+    import payu.branch
+
+    archived_plan["use_worktrees"] = worktrees
+    archived_plan["Perturbation_Experiment"]["Parameter_block1"] = {"branches": [branch]}
+    checkout = Mock(side_effect=AssertionError("unexpected payu checkout"))
+    monkeypatch.setattr(payu.branch, "checkout_branch", checkout)
+    with pytest.raises(ValueError, match="branch name"):
+        ExperimentGenerator(archived_plan).run()
+    checkout.assert_not_called()
+    assert not (test_path / "derived" / REPO_DIR).exists()
+
+
+@pytest.mark.parametrize("worktrees", [False, True])
+def test_replaced_perturbation_cannot_inherit_a_later_source_commit(test_path, archived_plan, worktrees):
+    archived_plan["use_worktrees"] = worktrees
+    ExperimentGenerator(archived_plan).run()
+    repo = git.Repo(test_path / "derived" / REPO_DIR)
+    # The source tip still contains the archived commit in its history.
+    # A check against that commit alone cannot establish branch ownership.
+    repo.heads.first.set_commit(repo.commit("origin/ctrl"))
+    before = branch_heads(test_path / "derived")
+    with pytest.raises(ValueError, match="first.*provenance"):
+        ExperimentGenerator(archived_plan).run()
+    assert branch_heads(test_path / "derived") == before
+
+
+def test_source_rerun_can_add_a_new_perturbation(test_path, archived_plan):
+    ExperimentGenerator(archived_plan).run()
+    target = test_path / "derived"
+    before = branch_heads(target)
+    archived_plan["Perturbation_Experiment"]["additional"] = {"branches": ["third"]}
+    ExperimentGenerator(archived_plan).run()
+    assert branch_heads(target).items() >= before.items()
+    repo = git.Repo(target / REPO_DIR)
+    assert repo.is_ancestor(repo.commit("derived_control"), repo.commit("third"))

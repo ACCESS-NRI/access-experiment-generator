@@ -50,6 +50,8 @@ Control_Experiment: {}
 ```
 
 Use a new destination and a control branch name that does not already exist in the source repository.
+Give perturbations names distinct from the control and source branches. On reruns, the generator
+checks that each reused perturbation still contains the commit recorded for it after generation.
 Leave `control` unset in `config.yaml` and in the plan so payu writes metadata to the new checkout.
 You can add a `Perturbation_Experiment` block or enable `use_worktrees` as usual.
 
