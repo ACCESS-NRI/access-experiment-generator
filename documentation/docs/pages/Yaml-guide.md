@@ -50,6 +50,7 @@ Control_Experiment: {}
 ```
 
 Use a new destination and a control branch name that does not already exist in the source repository.
+Leave `control` unset in `config.yaml` and in the plan so payu writes metadata to the new checkout.
 You can add a `Perturbation_Experiment` block or enable `use_worktrees` as usual.
 
 For a control directory, the generator follows its `archive` link. For an archive, it checks

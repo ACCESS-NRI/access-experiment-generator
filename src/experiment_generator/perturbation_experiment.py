@@ -279,7 +279,7 @@ class PerturbationExperiment(BaseExperiment):
         """
         # Pin the checkout in worktree mode, including when switching back to control.
         control_kwargs = {}
-        if self.use_worktrees or directory is not None:
+        if self.use_worktrees or self.indata.get("source_experiment_path") or directory is not None:
             control_kwargs["control_path"] = directory or self.directory
         self._run_checkout(
             directory,

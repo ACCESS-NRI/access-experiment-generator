@@ -157,7 +157,7 @@ def test_run_with_perturbation(tmp_path, base_indata, clone_recorder, pert_exp_r
     assert "manage_perturb_expt" in pert_exp.calls
 
 
-def test_clone_repository_uses_a_resolved_source_run(tmp_path, base_indata, clone_recorder):
+def test_generator_resolves_source_before_clone(tmp_path, base_indata):
     """
     A source run fills in the control experiment source before the clone happens.
     """
@@ -180,12 +180,9 @@ def test_clone_repository_uses_a_resolved_source_run(tmp_path, base_indata, clon
 
     indata = dict(base_indata, repository_url=None, start_point=None, source_experiment_path=str(archive), source_run=4)
     obj_eg = eg(indata)
-    obj_eg._clone_repository()
-
-    call = clone_recorder[0]
-    assert call["repository"] == str(tmp_path / "control")
-    assert call["start_point"] == f"{4:040d}"
-    assert call["parent_experiment"] == "uuid-4"
+    assert obj_eg.repository_url == str(tmp_path / "control")
+    assert obj_eg.start_point == f"{4:040d}"
+    assert obj_eg.parent_experiment == "uuid-4"
 
 
 def test_clone_repository_does_not_mask_other_errors(tmp_path, base_indata, monkeypatch):

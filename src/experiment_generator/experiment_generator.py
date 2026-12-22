@@ -1,6 +1,7 @@
 import json
 import re
 import shlex
+from collections.abc import Mapping
 from contextlib import chdir
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,6 +11,7 @@ import payu.branch
 from payu.branch import clone
 from payu.git_utils import git_clone
 from payu.models import index as model_index
+from ruamel.yaml import YAML
 from .perturbation_experiment import PerturbationExperiment, _WorktreeTargets
 from .base_experiment import BaseExperiment
 from .source_experiment import apply_source_experiment
@@ -82,6 +84,9 @@ class ExperimentGenerator(BaseExperiment):
         """Never apply an archived plan to its own source or to an unrelated checkout."""
         if self.directory.is_relative_to(Path(self.repository_url).resolve()):
             raise ValueError("Choose a new destination outside the source repository.")
+        for changes in self._source_config_edits():
+            if "control" in changes:
+                raise ValueError("Omit config.yaml control overrides when deriving an experiment from a source run.")
         if not self.directory.exists():
             return
 
@@ -93,6 +98,28 @@ class ExperimentGenerator(BaseExperiment):
             repo.commit(self.start_point), repo.heads[self.control_branch_name].commit
         ):
             raise ValueError("The control branch no longer contains the source commit. Choose a new destination.")
+
+        # Payu may read the current checkout before switching to the requested branch.
+        if repo.is_dirty():
+            raise ValueError(f"Commit or stash changes in {self.directory} before reusing the derived experiment.")
+        for branch in {self.control_branch_name, *self._source_branches()}:
+            if branch in repo.heads:
+                checkout = self.directory
+                if self.use_worktrees and branch != self.control_branch_name:
+                    checkout = self.directory.parent / branch / self.directory.name
+                config = YAML(typ="safe").load(repo.heads[branch].commit.tree["config.yaml"].data_stream.read())
+                _WorktreeTargets._check_control(branch, checkout, config)
+
+    def _source_branches(self):
+        for block in (self.perturbation_enabled or {}).values():
+            yield from block.get("branches", [])
+
+    def _source_config_edits(self):
+        blocks = [self.indata.get("Control_Experiment") or {}, *(self.perturbation_enabled or {}).values()]
+        for block in blocks:
+            for filename, changes in block.items():
+                if Path(filename) == Path("config.yaml") and isinstance(changes, Mapping):
+                    yield changes
 
     def _create_test_path(self) -> None:
         """
@@ -120,8 +147,8 @@ class ExperimentGenerator(BaseExperiment):
             return
 
         try:
-            if self.use_worktrees:
-                self._clone_worktree_control()
+            if self.use_worktrees or self.indata.get("source_experiment_path"):
+                self._clone_checked_control()
             else:
                 clone(
                     repository=self.repository_url,
@@ -149,7 +176,7 @@ class ExperimentGenerator(BaseExperiment):
                 f"    git config --global --add safe.directory {shlex.quote(unsafe_repository)}"
             ) from error
 
-    def _clone_worktree_control(self) -> None:
+    def _clone_checked_control(self) -> None:
         """Validate the selected revision before Payu can write to a configured control directory."""
         payu.branch.validate_repo_url(self.repository_url)
         restart = payu.branch.check_restart(self.restart_path) if self.restart_path else None

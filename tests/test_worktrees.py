@@ -1206,3 +1206,88 @@ def test_source_plan_never_edits_an_unverified_destination(test_path, checkout_c
     assert checkout_calls == []
     assert (target / "config.yaml").read_bytes() == original
     assert not repo.is_dirty()
+
+
+@pytest.fixture
+def archived_plan(test_path, real_payu, monkeypatch):
+    """Select an earlier commit of a real local source and use a separate target."""
+    import json
+
+    import payu.branch
+    import experiment_generator.experiment_generator as generator
+
+    monkeypatch.setattr(generator, "clone", payu.branch.clone)
+    source = test_path / REPO_DIR
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(source / ".git" / "config"))
+    repo = git.Repo(source)
+    selected = repo.head.commit.hexsha
+    repository = test_path / "archive"
+    jobs = repository / "payu_jobs" / "0" / "run"
+    jobs.mkdir(parents=True)
+    record = {
+        "payu_control_path": str(source),
+        "payu_current_run": 0,
+        "payu_run_id": selected,
+        "payu_run_status": 0,
+        "experiment_metadata": {"experiment_uuid": YAMLParser().load(source / "metadata.yaml")["experiment_uuid"]},
+    }
+    (jobs / "job.json").write_text(json.dumps(record))
+    (repository / "restart000").mkdir()
+    (source / "later").write_text("not in selected revision")
+    repo.index.add(["later"])
+    repo.index.commit("Advance the source checkout")
+    return dict(
+        real_payu,
+        source_experiment_path=str(repository),
+        source_run=0,
+        source_restart=True,
+        test_path=str(test_path / "derived"),
+        control_branch_name="derived_control",
+        new_uuid=False,
+        use_worktrees=False,
+    )
+
+
+@pytest.mark.parametrize("redirect", ["source", "control", "perturbation"])
+def test_archived_clone_rejects_control_redirection_before_payu(test_path, archived_plan, monkeypatch, redirect):
+    import json
+    import payu.branch
+
+    source = test_path / REPO_DIR
+    repo = git.Repo(source)
+    if redirect == "source":
+        config = source / "config.yaml"
+        config.write_text(config.read_text() + f"control: {source}\n")
+        repo.index.add(["config.yaml"])
+        selected = repo.index.commit("Override control in the archived revision")
+        job = test_path / "archive" / "payu_jobs" / "0" / "run" / "job.json"
+        job.write_text(json.dumps({**json.loads(job.read_text()), "payu_run_id": selected.hexsha}))
+        repo.git.checkout("main")
+    elif redirect == "control":
+        archived_plan["Control_Experiment"] = {"config.yaml": {"control": str(source)}}
+    else:
+        archived_plan["Perturbation_Experiment"]["Parameter_block1"]["config.yaml"]["control"] = str(source)
+    before = (source / "metadata.yaml").read_bytes()
+    checkout = Mock(side_effect=AssertionError("Payu reached before validation"))
+    monkeypatch.setattr(payu.branch, "checkout_branch", checkout)
+    with pytest.raises(ValueError, match="control"):
+        ExperimentGenerator(archived_plan).run()
+    checkout.assert_not_called()
+    assert (source / "metadata.yaml").read_bytes() == before
+    assert not (test_path / "derived" / REPO_DIR).exists()
+
+
+def test_archived_rerun_rejects_local_control_redirect(test_path, archived_plan):
+    ExperimentGenerator(archived_plan).run()
+    target = test_path / "derived" / REPO_DIR
+    config = target / "config.yaml"
+    config.write_text(config.read_text() + f"control: {test_path / REPO_DIR}\n")
+    with pytest.raises(ValueError, match="Commit or stash"):
+        ExperimentGenerator(archived_plan).run()
+    repo = git.Repo(target)
+    repo.index.add(["config.yaml"])
+    repo.index.commit("Redirect the active perturbation")
+    before = repo.head.commit
+    with pytest.raises(ValueError, match="control"):
+        ExperimentGenerator(archived_plan).run()
+    assert repo.head.commit == before
