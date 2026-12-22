@@ -9,6 +9,9 @@ Your experiment plan is a YAML file. This section explains how to write it corre
 |-----------------------|------------------------------------------------------|-------------------------------------|
 | `model_type`          | `access-om2`                                         | Model/config type, can be either `access-om2`, `access-om3`, `access-esm1.5` or `access-esm1.6`.                   |
 | `repository_url`      | `git@github.com:ACCESS-NRI/access-om2-configs.git`   | Git repo to clone for the control experiment.                   |
+| `source_experiment_path` | `/g/data/<project>/<experiment>/archive` | [Control directory, archive or job JSON](#start-from-an-archived-payu-run) |
+| `source_run` | `9` | Required for directories, inferred from a job JSON |
+| `source_restart` | `false` | Use the matching restart when true |
 | `start_point`         | `fce24e3`                                            | Commit/branch to start from         |
 | `test_path`           | `prototype-0.1.0`                                 | Workspace directory                 |
 | `repository_directory`| `1deg_jra55_ryf`                                     | Subdir containing configs           |
@@ -28,6 +31,76 @@ to payu without changing them, so payu's precedence applies: when a pre-existing
 keeps that UUID even if `new_uuid: true` is also set. For an intentional reset after deleting an archive, use
 `keep_uuid: false` with `new_uuid: true`. For later runs that should retain the newly generated identity, use
 `keep_uuid: true` with `new_uuid: false`.
+
+### Start from an archived payu run
+
+To reproduce the configuration that produced a particular run, use its recorded Git commit.
+The control branch may have moved on, and `output009` may contain files modified at runtime.
+The source run needs a payu job record (payu 1.2 or later) with a commit recorded by the run log.
+
+```yaml
+model_type: access-om3
+source_experiment_path: /g/data/<project>/<experiment>/archive
+source_run: 9
+source_restart: true
+test_path: derived_experiments
+repository_directory: sensitivity
+control_branch_name: derived_ctrl
+Control_Experiment: {}
+```
+
+Use a new destination and a control branch name that does not already exist in the source repository.
+Give perturbations names distinct from the control and source branches. On reruns, the generator
+checks that the control and each reused perturbation still contain their recorded generated commits.
+If generation leaves a branch at the original source commit (for example, with `keep_uuid: true`
+and no edits), keep that exact commit for reuse. A later source commit also contains the original
+one, so its history alone cannot establish that the branch belongs to this experiment.
+
+Leave `control` unset in `config.yaml` and in the plan so payu writes metadata to the new checkout.
+Omit `config_path` to use the destination's `config.yaml`. Both `config.yaml` and `metadata.yaml`
+must be regular files when present because payu writes to them during checkout.
+You can add a `Perturbation_Experiment` block or enable `use_worktrees` as usual.
+
+For a control directory, the generator follows its `archive` link. For an archive, it checks
+`payu_jobs/<run>/run/*.json` for a successful attempt (`payu_run_status: 0`). It never guesses the
+latest run. If several attempts succeeded, select one explicitly by replacing the two source keys
+`source_experiment_path` and `source_run` with the following entry.
+
+```yaml
+source_experiment_path: /g/data/<project>/<experiment>/archive/payu_jobs/9/run/<jobid>.json
+```
+
+The job's `payu_current_run` must match its directory and any explicit `source_run`.
+The generator checks these values before cloning.
+
+| Source | Generator setting |
+|---|---|
+| `payu_control_path` or the archive's `git-runlog` bare clone if the control directory is gone | `repository_url` |
+| `payu_run_id` (full Git commit ID) | `start_point` |
+| `experiment_metadata.experiment_uuid`, when present | `parent_experiment` |
+| `restart009` in the selected archive, only with `source_restart: true` | `restart_path` |
+
+With `source_restart: true`, the generator compares the available run number, commit and experiment UUID
+in `restart_metadata.yaml` with the selected job. A mismatch stops generation. A legacy restart without
+a recorded commit raises a warning for a single successful job. If multiple attempts succeeded, a job
+JSON alone cannot identify the restart, so a matching restart commit is required.
+
+With automatic restart selection, omit `config.yaml.restart` from both the control and perturbation
+edits, use `PRESERVE`, or repeat the same absolute path. Removing or replacing the selected restart
+is rejected. The generator checks the committed paths again before reusing an experiment.
+
+Conflicting explicit settings are rejected. If the matching restart has been pruned, choose a retained run.
+To supply your own restart, omit `source_restart` and set `restart_path` instead. The generator cannot
+verify that a manually supplied restart belongs to the selected run. Without either option, the generator
+leaves any `restart` setting in the source configuration in effect.
+
+For repeat generation, the destination records its source in `.git/experiment-generator-source.json`.
+Use a new destination when changing the source run or restart, or if an older record lacks branch commits.
+Plans using only `repository_url` and `start_point` do not need this record.
+
+!!! warning "Shared repositories"
+    If Git reports dubious ownership, verify the owner and path before using the suggested
+    `safe.directory` command. The generator does not change your Git trust settings.
 
 ### Perturbation directories with `use_worktrees`
 

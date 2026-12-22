@@ -1098,3 +1098,351 @@ def test_control_preflight_leaves_invalid_branches_to_plan_validation(test_path,
     assert [call["branch_name"] for call in checkout_calls] == [CONTROL_BRANCH]
     assert branch_heads(test_path) == heads
     assert not (test_path / "group").exists()
+
+
+@pytest.mark.parametrize("worktrees", [False, True])
+def test_archived_run_pins_control_and_restart_after_source_advances(test_path, real_payu, monkeypatch, worktrees):
+    import json
+
+    import payu.branch
+    import experiment_generator.experiment_generator as generator
+
+    monkeypatch.setattr(generator, "clone", payu.branch.clone)
+    source = test_path / REPO_DIR
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(source / ".git" / "config"))
+    repo = git.Repo(source)
+    selected = repo.head.commit.hexsha
+    parent = YAMLParser().load(source / "metadata.yaml")["experiment_uuid"]
+    (source / "later").write_text("created after the archived run")
+    repo.index.add(["later"])
+    repo.index.commit("Advance the source branch")
+
+    archive = test_path / "production"
+    jobs = archive / "payu_jobs" / "0" / "run"
+    jobs.mkdir(parents=True)
+    job = {
+        "payu_current_run": 0,
+        "payu_run_status": 0,
+        "payu_control_path": str(source),
+        "payu_run_id": selected,
+        "experiment_metadata": {"experiment_uuid": parent},
+    }
+    (jobs / "100.json").write_text(json.dumps(job))
+    restart = archive / "restart000"
+    restart.mkdir()
+    (restart / "state").write_text("test restart")
+    target = test_path / "derived"
+    real_payu.update(
+        test_path=str(target),
+        source_experiment_path=str(archive),
+        source_run=0,
+        source_restart=True,
+        control_branch_name="derived_control",
+        use_worktrees=worktrees,
+        new_uuid=False,
+    )
+    ExperimentGenerator(real_payu).run()
+    result = git.Repo(target / REPO_DIR)
+    for branch in ["derived_control", "first", "second"]:
+        assert result.is_ancestor(result.commit(selected), result.commit(branch))
+        assert "later" not in result.commit(branch).tree
+        config = YAMLParser().parse(result.git.show(f"{branch}:config.yaml"))
+        assert config["restart"] == str(restart)
+        metadata = YAMLParser().parse(result.git.show(f"{branch}:metadata.yaml"))
+        assert metadata["parent_experiment"] == parent
+    assert repo.head.commit.hexsha != selected
+    assert not repo.is_dirty()
+
+    # Reuse the same Python plan without leaking derived restart values into it.
+    assert "restart_path" not in real_payu
+    before = branch_heads(target)
+    ExperimentGenerator(real_payu).run()
+    assert branch_heads(target) == before
+
+    # Even the same commit can produce different restart states on different runs.
+    other = archive / "payu_jobs" / "1" / "run"
+    other.mkdir(parents=True)
+    (other / "101.json").write_text(json.dumps({**job, "payu_current_run": 1}))
+    (archive / "restart001").mkdir()
+    with pytest.raises(ValueError, match="different source"):
+        ExperimentGenerator({**real_payu, "source_run": 1}).run()
+    assert branch_heads(target) == before
+    assert not result.is_dirty()
+
+    # A local provenance record alone cannot establish that the branch is still valid.
+    result.heads["derived_control"].set_commit(result.commit(selected).parents[0])
+    with pytest.raises(ValueError, match="no longer contains the source commit"):
+        ExperimentGenerator(real_payu).run()
+
+
+@pytest.mark.parametrize("destination", ["source", "unrelated"])
+def test_source_plan_never_edits_an_unverified_destination(test_path, checkout_calls, destination):
+    import json
+
+    source = test_path / REPO_DIR
+    repo = git.Repo(source)
+    jobs = test_path / "production" / "payu_jobs" / "0" / "run"
+    jobs.mkdir(parents=True)
+    job = {
+        "payu_current_run": 0,
+        "payu_run_status": 0,
+        "payu_control_path": str(source),
+        "payu_run_id": repo.head.commit.hexsha,
+    }
+    (jobs / "100.json").write_text(json.dumps(job))
+    target = source
+    if destination == "unrelated":
+        target = test_path / "unrelated"
+        git.Repo.clone_from(source, target)
+    plan = make_indata(test_path, ["first"])
+    plan.update(
+        source_experiment_path=str(jobs / "100.json"),
+        repository_directory=target.name,
+        Control_Experiment={"config.yaml": {"queue": "express"}},
+    )
+    original = (target / "config.yaml").read_bytes()
+    with pytest.raises(ValueError, match="new destination"):
+        ExperimentGenerator(plan).run()
+    assert checkout_calls == []
+    assert (target / "config.yaml").read_bytes() == original
+    assert not repo.is_dirty()
+
+
+@pytest.fixture
+def archived_plan(test_path, real_payu, monkeypatch):
+    """Select an earlier commit of a real local source and use a separate target."""
+    import json
+
+    import payu.branch
+    import experiment_generator.experiment_generator as generator
+
+    monkeypatch.setattr(generator, "clone", payu.branch.clone)
+    source = test_path / REPO_DIR
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(source / ".git" / "config"))
+    repo = git.Repo(source)
+    selected = repo.head.commit.hexsha
+    repository = test_path / "archive"
+    jobs = repository / "payu_jobs" / "0" / "run"
+    jobs.mkdir(parents=True)
+    record = {
+        "payu_control_path": str(source),
+        "payu_current_run": 0,
+        "payu_run_id": selected,
+        "payu_run_status": 0,
+        "experiment_metadata": {"experiment_uuid": YAMLParser().load(source / "metadata.yaml")["experiment_uuid"]},
+    }
+    (jobs / "job.json").write_text(json.dumps(record))
+    (repository / "restart000").mkdir()
+    (source / "later").write_text("not in selected revision")
+    repo.index.add(["later"])
+    repo.index.commit("Advance the source checkout")
+    return dict(
+        real_payu,
+        source_experiment_path=str(repository),
+        source_run=0,
+        source_restart=True,
+        test_path=str(test_path / "derived"),
+        control_branch_name="derived_control",
+        new_uuid=False,
+        use_worktrees=False,
+    )
+
+
+@pytest.mark.parametrize("redirect", ["source", "control", "perturbation"])
+def test_archived_clone_rejects_control_redirection_before_payu(test_path, archived_plan, monkeypatch, redirect):
+    import json
+    import payu.branch
+
+    source = test_path / REPO_DIR
+    repo = git.Repo(source)
+    if redirect == "source":
+        config = source / "config.yaml"
+        config.write_text(config.read_text() + f"control: {source}\n")
+        repo.index.add(["config.yaml"])
+        selected = repo.index.commit("Override control in the archived revision")
+        job = test_path / "archive" / "payu_jobs" / "0" / "run" / "job.json"
+        job.write_text(json.dumps({**json.loads(job.read_text()), "payu_run_id": selected.hexsha}))
+        repo.git.checkout("main")
+    elif redirect == "control":
+        archived_plan["Control_Experiment"] = {"config.yaml": {"control": str(source)}}
+    else:
+        archived_plan["Perturbation_Experiment"]["Parameter_block1"]["config.yaml"]["control"] = str(source)
+    before = (source / "metadata.yaml").read_bytes()
+    checkout = Mock(side_effect=AssertionError("Payu reached before validation"))
+    monkeypatch.setattr(payu.branch, "checkout_branch", checkout)
+    with pytest.raises(ValueError, match="control"):
+        ExperimentGenerator(archived_plan).run()
+    checkout.assert_not_called()
+    assert (source / "metadata.yaml").read_bytes() == before
+    assert not (test_path / "derived" / REPO_DIR).exists()
+
+
+def test_archived_rerun_rejects_local_control_redirect(test_path, archived_plan):
+    ExperimentGenerator(archived_plan).run()
+    target = test_path / "derived" / REPO_DIR
+    config = target / "config.yaml"
+    config.write_text(config.read_text() + f"control: {test_path / REPO_DIR}\n")
+    with pytest.raises(ValueError, match="Commit or stash"):
+        ExperimentGenerator(archived_plan).run()
+    repo = git.Repo(target)
+    repo.index.add(["config.yaml"])
+    repo.index.commit("Redirect the active perturbation")
+    before = repo.head.commit
+    with pytest.raises(ValueError, match="control"):
+        ExperimentGenerator(archived_plan).run()
+    assert repo.head.commit == before
+
+
+@pytest.mark.parametrize("worktrees", [False, True])
+@pytest.mark.parametrize("branch", ["ctrl", "main", "derived_control"])
+def test_source_branch_collision_stops_before_checkout(test_path, archived_plan, monkeypatch, worktrees, branch):
+    import payu.branch
+
+    archived_plan["use_worktrees"] = worktrees
+    archived_plan["Perturbation_Experiment"]["Parameter_block1"] = {"branches": [branch]}
+    checkout = Mock(side_effect=AssertionError("unexpected payu checkout"))
+    monkeypatch.setattr(payu.branch, "checkout_branch", checkout)
+    with pytest.raises(ValueError, match="branch name"):
+        ExperimentGenerator(archived_plan).run()
+    checkout.assert_not_called()
+    assert not (test_path / "derived" / REPO_DIR).exists()
+
+
+@pytest.mark.parametrize("worktrees", [False, True])
+def test_replaced_perturbation_cannot_inherit_a_later_source_commit(test_path, archived_plan, worktrees):
+    archived_plan["use_worktrees"] = worktrees
+    ExperimentGenerator(archived_plan).run()
+    repo = git.Repo(test_path / "derived" / REPO_DIR)
+    # The source tip still contains the archived commit in its history.
+    # A check against that commit alone cannot establish branch ownership.
+    repo.heads.first.set_commit(repo.commit("origin/ctrl"))
+    before = branch_heads(test_path / "derived")
+    with pytest.raises(ValueError, match="first.*provenance"):
+        ExperimentGenerator(archived_plan).run()
+    assert branch_heads(test_path / "derived") == before
+
+
+def test_source_rerun_can_add_a_new_perturbation(test_path, archived_plan):
+    ExperimentGenerator(archived_plan).run()
+    target = test_path / "derived"
+    before = branch_heads(target)
+    archived_plan["Perturbation_Experiment"]["additional"] = {"branches": ["third"]}
+    ExperimentGenerator(archived_plan).run()
+    assert branch_heads(target).items() >= before.items()
+    repo = git.Repo(target / REPO_DIR)
+    assert repo.is_ancestor(repo.commit("derived_control"), repo.commit("third"))
+
+
+@pytest.mark.parametrize("section", ["control", "perturbation"])
+@pytest.mark.parametrize("override", ["REMOVE", "/another/restart001", None, ["PRESERVE", "REMOVE"]])
+def test_source_restart_conflicts_are_rejected_before_clone(test_path, archived_plan, monkeypatch, section, override):
+    block = archived_plan["Control_Experiment"]
+    if section == "perturbation":
+        block = archived_plan["Perturbation_Experiment"]["Parameter_block1"]
+    block.setdefault("config.yaml", {})["restart"] = override
+    clone = Mock(side_effect=AssertionError("Unexpected clone"))
+    monkeypatch.setattr(ExperimentGenerator, "_clone_repository", clone)
+    with pytest.raises(ValueError, match="source_restart.*restart"):
+        ExperimentGenerator(archived_plan).run()
+    clone.assert_not_called()
+    assert not (test_path / "derived").exists()
+
+
+@pytest.mark.parametrize("worktrees", [False, True])
+def test_source_restart_allows_matching_and_preserved_values(test_path, archived_plan, worktrees):
+    restart = str(test_path / "archive" / "restart000")
+    archived_plan["use_worktrees"] = worktrees
+    archived_plan["Control_Experiment"] = {"config.yaml": {"restart": restart}}
+    block = archived_plan["Perturbation_Experiment"]["Parameter_block1"]
+    block["config.yaml"]["restart"] = ["PRESERVE", restart]
+    ExperimentGenerator(archived_plan).run()
+    target = test_path / "derived"
+    repo = git.Repo(target / REPO_DIR)
+    for branch in ["derived_control", "first", "second"]:
+        config = YAMLParser().parse(repo.git.show(f"{branch}:config.yaml"))
+        assert config["restart"] == restart
+
+    path = (target / "first" / REPO_DIR) if worktrees else (target / REPO_DIR)
+    if not worktrees:
+        repo.git.checkout("first")
+    config = path / "config.yaml"
+    config.write_text(config.read_text().replace(restart, "/other/restart001"))
+    checkout = git.Repo(path)
+    checkout.index.add(["config.yaml"])
+    checkout.index.commit("Change restart outside the plan")
+    before = branch_heads(target)
+    with pytest.raises(ValueError, match="first.*restart"):
+        ExperimentGenerator(archived_plan).run()
+    assert branch_heads(target) == before
+
+
+@pytest.mark.parametrize("redirect", ["config_path", "config.yaml", "metadata.yaml"])
+def test_source_payu_files_must_stay_in_checkout(test_path, archived_plan, monkeypatch, redirect):
+    import json
+    import payu.branch
+
+    source = test_path / REPO_DIR
+    if redirect == "config_path":
+        archived_plan["config_path"] = str(source / "config.yaml")
+    else:
+        repo = git.Repo(source)
+        path = source / redirect
+        path.rename(test_path / redirect)
+        path.symlink_to(test_path / redirect)
+        repo.index.add([redirect])
+        selected = repo.index.commit("Link to an external payu file")
+        job = test_path / "archive" / "payu_jobs" / "0" / "run" / "job.json"
+        job.write_text(json.dumps({**json.loads(job.read_text()), "payu_run_id": selected.hexsha}))
+
+    checkout = Mock(side_effect=AssertionError("Payu reached before file validation"))
+    monkeypatch.setattr(payu.branch, "checkout_branch", checkout)
+    with pytest.raises(ValueError, match=redirect):
+        ExperimentGenerator(archived_plan).run()
+    checkout.assert_not_called()
+    assert not (test_path / "derived" / REPO_DIR).exists()
+
+
+def test_source_payu_files_are_checked_again_on_reuse(test_path, archived_plan):
+    target = test_path / "derived" / REPO_DIR
+    archived_plan["config_path"] = str(target / "config.yaml")
+    ExperimentGenerator(archived_plan).run()
+    path = target / "metadata.yaml"
+    path.rename(test_path / "metadata.yaml")
+    path.symlink_to(test_path / "metadata.yaml")
+    repo = git.Repo(target)
+    repo.index.add(["metadata.yaml"])
+    repo.index.commit("Redirect metadata outside the checkout")
+    # Check the committed link even when another branch is checked out.
+    repo.git.checkout("ctrl")
+    before = repo.head.commit
+    with pytest.raises(ValueError, match="metadata.yaml"):
+        ExperimentGenerator(archived_plan).run()
+    assert repo.head.commit == before
+
+
+@pytest.mark.parametrize("worktrees", [False, True])
+@pytest.mark.parametrize("keep_uuid, uppercase", [(False, False), (True, False), (True, True)])
+def test_replaced_control_cannot_seed_a_new_perturbation(test_path, archived_plan, worktrees, keep_uuid, uppercase):
+    import json
+
+    if uppercase:
+        job = test_path / "archive" / "payu_jobs" / "0" / "run" / "job.json"
+        record = json.loads(job.read_text())
+        record["payu_run_id"] = record["payu_run_id"].upper()
+        job.write_text(json.dumps(record))
+    archived_plan.update(use_worktrees=worktrees, source_restart=False, keep_uuid=keep_uuid)
+    ExperimentGenerator(archived_plan).run()
+    target = test_path / "derived"
+    repo = git.Repo(target / REPO_DIR)
+    if keep_uuid:
+        # No new UUID, restart or control edits means there is no distinct control commit.
+        assert repo.commit("derived_control") == repo.commit("origin/ctrl~1")
+        ExperimentGenerator(archived_plan).run()
+    repo.git.checkout("-B", "derived_control", "origin/ctrl")
+    archived_plan["keep_uuid"] = True
+    archived_plan["Perturbation_Experiment"]["additional"] = {"branches": ["third"]}
+    before = branch_heads(target)
+    with pytest.raises(ValueError, match="derived_control.*provenance"):
+        ExperimentGenerator(archived_plan).run()
+    assert branch_heads(target) == before
+    assert "third" not in repo.heads
