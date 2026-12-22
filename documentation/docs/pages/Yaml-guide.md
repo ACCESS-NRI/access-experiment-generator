@@ -72,6 +72,11 @@ The generator checks these values before cloning.
 | `experiment_metadata.experiment_uuid`, when present | `parent_experiment` |
 | `restart009` in the selected archive, only with `source_restart: true` | `restart_path` |
 
+With `source_restart: true`, the generator compares the available run number, commit and experiment UUID
+in `restart_metadata.yaml` with the selected job. A mismatch stops generation. A legacy restart without
+a recorded commit raises a warning for a single successful job. If multiple attempts succeeded, a job
+JSON alone cannot identify the restart, so a matching restart commit is required.
+
 Conflicting explicit settings are rejected. If the matching restart has been pruned, choose a retained run.
 To supply your own restart, omit `source_restart` and set `restart_path` instead. The generator cannot
 verify that a manually supplied restart belongs to the selected run. Without either option, the generator

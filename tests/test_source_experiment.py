@@ -403,3 +403,57 @@ def test_relative_control_path_is_not_resolved_from_the_callers_directory(source
 def test_source_options_need_a_source_path(option):
     with pytest.raises(ValueError, match="require source_experiment_path"):
         apply_source_experiment(option)
+
+
+@pytest.mark.parametrize(
+    "changes, field",
+    [
+        ({"payu_run_id": "b" * 40}, "payu_run_id"),
+        ({"payu_current_run": 1}, "payu_current_run"),
+        ({"payu_current_run": False}, "payu_current_run"),
+        ({"experiment_uuid": "other"}, "experiment_uuid"),
+    ],
+)
+def test_restart_metadata_must_match_the_job(source_run, changes, field):
+    job = write_job(source_run, 0)
+    restart = source_run / "restart000"
+    restart.mkdir()
+    record = {"payu_current_run": 0, "payu_run_id": "0" * 40, "experiment_uuid": "uuid-0", **changes}
+    (restart / "restart_metadata.yaml").write_text(json.dumps(record))
+    plan = {"source_experiment_path": str(job), "source_restart": True}
+    with pytest.raises(ValueError, match=field):
+        apply_source_experiment(plan)
+    assert "start_point" not in plan and "restart_path" not in plan
+
+
+def test_explicit_job_cannot_claim_another_successful_attempts_restart(source_run):
+    job = write_job(source_run, 2, job_id="other.json", payu_run_id="a" * 40)
+    restart = source_run / "restart002"
+    restart.mkdir()
+    plan = {"source_experiment_path": str(job), "source_restart": True}
+    with pytest.raises(ValueError, match="multiple successful"):
+        apply_source_experiment(plan)
+    metadata = restart / "restart_metadata.yaml"
+    metadata.write_text(f"payu_run_id: '{2:040d}'\n")
+    with pytest.raises(ValueError, match="payu_run_id"):
+        apply_source_experiment(plan)
+    metadata.write_text(f"payu_run_id: {'a' * 40}\npayu_current_run: 2\nexperiment_uuid: uuid-2\n")
+    apply_source_experiment(plan)
+    assert plan["restart_path"] == str(restart)
+    assert plan["start_point"] == "a" * 40
+
+
+def test_legacy_restart_warns_when_commit_cannot_be_verified(source_run):
+    (source_run / "restart001").mkdir()
+    plan = {"source_experiment_path": str(source_run), "source_run": 1, "source_restart": True}
+    with pytest.warns(UserWarning, match="cannot verify"):
+        apply_source_experiment(plan)
+    assert plan["restart_path"] == str(source_run / "restart001")
+
+
+def test_invalid_restart_metadata_is_not_ignored(source_run):
+    restart = source_run / "restart001"
+    restart.mkdir()
+    (restart / "restart_metadata.yaml").write_text("[]")
+    with pytest.raises(ValueError, match="restart_metadata.yaml"):
+        apply_source_experiment({"source_experiment_path": str(source_run), "source_run": 1, "source_restart": True})

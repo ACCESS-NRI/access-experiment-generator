@@ -7,7 +7,10 @@ these job JSON files; its metadata supplies the repository, exact commit, and UU
 
 import json
 import re
+import warnings
 from pathlib import Path
+
+from ruamel.yaml import YAML
 
 PAYU_JOBS_DIR = "payu_jobs"
 
@@ -146,6 +149,38 @@ def _restart_path(archive_path: Path, source_run: int) -> Path:
     return path
 
 
+def _verify_restart(restart: Path, archive: Path, job_file: Path, job: dict) -> None:
+    """Cross-check payu's restart provenance before passing a path to checkout."""
+    path = restart / "restart_metadata.yaml"
+    record = YAML(typ="safe").load(path) if path.exists() else {}
+    if not isinstance(record, dict):
+        raise ValueError(f"{path} must contain a metadata mapping.")
+
+    run = job["payu_current_run"]
+    expected = {
+        "payu_current_run": run,
+        "payu_run_id": job["payu_run_id"],
+        "experiment_uuid": (job.get("experiment_metadata") or {}).get("experiment_uuid"),
+    }
+    for field, value in expected.items():
+        actual = record.get(field)
+        if actual is None or actual == "__DISABLED_OR_NOT_IMPLEMENTED__" or value is None:
+            continue
+        if type(actual) is not type(value) or actual != value:
+            raise ValueError(f"{path} records {field}={actual!r}, but {job_file} records {value!r}.")
+
+    if record.get("payu_run_id") in (None, "__DISABLED_OR_NOT_IMPLEMENTED__"):
+        # Explicit JSON input can select an attempt, but there is only one restart per run.
+        for run_dir in (archive / PAYU_JOBS_DIR).iterdir():
+            if run_dir.name.isdigit() and int(run_dir.name) == run:
+                for other in (run_dir / "run").glob("*.json"):
+                    if other != job_file and _successful(_read_job(other)):
+                        raise ValueError(
+                            f"Run {run} has multiple successful attempts and {path} cannot verify the restart commit."
+                        )
+        warnings.warn(f"Missing payu_run_id in {path}. The generator cannot verify the restart commit.", UserWarning)
+
+
 def _repository(archive_path: Path, job_file: Path, payu_control_path: str) -> str:
     """
     Where to clone the source run's configuration.
@@ -224,7 +259,9 @@ def apply_source_experiment(indata: dict) -> None:
     }
     if source_restart:
         # Use the archive holding the selected JSON, not its possibly stale recorded path.
-        resolved["restart_path"] = str(_restart_path(archive_path, job["payu_current_run"]))
+        restart = _restart_path(archive_path, job["payu_current_run"])
+        _verify_restart(restart, archive_path, job_file.resolve(), job)
+        resolved["restart_path"] = str(restart)
 
     # Validate everything before changing indata, so a conflict cannot leave a partial result.
     for key, value in resolved.items():
